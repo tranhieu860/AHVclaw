@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 
 
 def require(condition, message):
@@ -14,8 +15,19 @@ def require(condition, message):
 
 for path in ("/", "/out", "/checks", "/tracked.json"):
     require(os.statvfs(path).f_flag & os.ST_RDONLY, f"{path} must be read-only")
-for path in ("/verify", "/tmp"):
-    require(os.access(path, os.W_OK), f"{path} must be writable")
+expected_uid, expected_gid = map(int, sys.argv[1:])
+require(expected_uid != 0 and (os.getuid(), os.getgid()) == (expected_uid, expected_gid),
+        "unexpected worker UID or GID")
+status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+require(int(status["CapEff"], 16) == int(status["CapBnd"], 16) == 0
+        and status["NoNewPrivs"].strip() == "1", "worker must have no capabilities or new privileges")
+for path in ("/verify", os.environ["HOME"], os.environ["AHV_HOME"], os.environ["TMPDIR"]):
+    require(not os.statvfs(path).f_flag & os.ST_RDONLY and os.access(path, os.W_OK),
+            f"{path} must be writable")
+    with tempfile.TemporaryFile(dir=path) as stream:
+        stream.write(b"fixture")
+        stream.seek(0)
+        require(stream.read() == b"fixture", f"{path} fixture read failed")
 require(not any(Path("/home").iterdir()), "container home must be empty")
 for path in ("/checkout", "/trial", "/run/docker.sock", "/run/podman/podman.sock"):
     require(not Path(path).exists(), f"{path} must be absent")
@@ -37,4 +49,6 @@ try:
         sys.exit("Linux trial isolation failed: non-loopback connection succeeded")
 except OSError as error:
     require(error.errno == errno.ENETUNREACH, f"expected no external route, got {error}")
+print(f"worker UID:GID {expected_uid}:{expected_gid}, no capabilities, no new privileges")
+print("writable home, prefix and scratch")
 print("read-only inputs and root, private loopback TCP, external route unavailable")

@@ -14,7 +14,7 @@ case "${PLATFORM:?}" in
 esac
 case "$mode" in
   build-in-container|verify-install-in-container|pack-in-container) work=/trial; out=/out ;;
-  *) work="${RUNNER_TEMP:?}/prebuilt-$PLATFORM-trial"; out="$work/out" ;;
+  *) work="${RUNNER_TEMP:?}/prebuilt-$PLATFORM-trial"; out="$work/out"; packed="$work/packed" ;;
 esac
 checkout=/checkout/source
 src="$work/install/src"
@@ -22,25 +22,61 @@ export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1
 node_version=v${NODE_VERSION:?}
 image="ahv-prebuilt-trial:$PLATFORM"
 
+uid=$(id -u) gid=$(id -g)
 container=(
   --rm --pull=never --cap-drop=ALL --security-opt=no-new-privileges
-  --user "$(id -u):$(id -g)" --workdir /tmp
+  --user "$uid:$gid" --workdir /tmp
   --mount "type=bind,src=$here,dst=/checks,readonly,bind-recursive=disabled"
 )
 
 readonly_root=(--read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777)
 
+# Only worker state is writable or shared across offline containers. The
+# runner owns probe logs, exit statuses and the TSV outside all mounts.
 offline() {
   docker run "${container[@]}" --network none "${readonly_root[@]}" \
-    --mount "type=bind,src=$out,dst=/out,readonly" \
-    --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly" \
-    --mount "type=bind,src=$work/smoke,dst=/verify" \
+    --mount "type=bind,src=$packed,dst=/out,readonly,bind-recursive=disabled" \
+    --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly,bind-recursive=disabled" \
+    --mount "type=bind,src=$scratch,dst=/verify,bind-recursive=disabled" \
     --entrypoint /usr/bin/env "$image" -i \
     PATH=/opt/node/bin:/opt/python/cp312-cp312/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 SHELL=/bin/bash \
+    HOME=/verify/home DSH_HOME=/verify/home/.dsh TMPDIR=/tmp DSH_TELEMETRY_DISABLED=1 NO_COLOR=1 \
+    AHV_HOME='/verify/cli home' AHV_BIN='/verify/linked bin' SRC='/verify/cli home/src' \
     TAG="$TAG" SOURCE_SHA="$SOURCE_SHA" AHV_SMOKE_NODE="$node_version" \
     PLATFORM="$PLATFORM" GLIBC="$glibc" NODE_ARCH="$node_arch" MACHINE="$machine" \
-    /bin/bash /checks/smoke.sh "$1"
+    /bin/bash -c 'umask 077; exec "$@"' bash "$@"
 }
+
+worker_dirs() {
+  mkdir "$scratch/home" "$scratch/cli home"
+}
+
+remove_worker() {
+  # Extraction preserves modes. Make worker directories traversable before removal.
+  find -P "$scratch" -type d ! -perm -u=rwx -exec chmod u+rwx -- {} \;
+  rm -rf -- "$scratch"
+}
+
+preflight() (
+  scratch=$(mktemp -d "$work/.scratch.XXXXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  worker_dirs
+  offline python3 /checks/isolation.py "$uid" "$gid"
+)
+
+finalize() (
+  stage=$(mktemp -d "$work/.handoff.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  python3 "$verify" assemble "$packed" "$evidence/results.tsv" "$stage" "$PLATFORM" \
+    "${GITHUB_SHA:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
+  # Stage and destination are siblings. Never replace an existing handoff.
+  mv -nT -- "$stage" "$out"
+  if [[ -e "$stage" ]]; then
+    echo 'Linux trial upload directory already exists' >&2
+    return 1
+  fi
+  trap - EXIT
+)
 
 private_git() {
   local repo=$1 path
@@ -70,7 +106,7 @@ pack() {
     bash "$checkout/scripts/prod/build-prebuilt.sh" "$TAG" "$out" "$src"
   mv -- "$out/$TAG.json" "$out/$TAG-$PLATFORM.json"
   rm -- "$out/manifest.json"
-  python3 "$verify" package "$out" "$PLATFORM"
+  python3 "$verify" package "$out" "$PLATFORM" --packed
 }
 
 case "$mode" in
@@ -81,15 +117,15 @@ case "$mode" in
     ;;
   build)
     df -Pk "$RUNNER_TEMP"
-    test "$(id -u)" != 0
+    test "$uid" != 0
     source=$(realpath -e "${GITHUB_WORKSPACE:?}/source")
     work="$(realpath -e "$RUNNER_TEMP")/prebuilt-$PLATFORM-trial"
-    out="$work/out"
+    packed="$work/packed"
     case "$work/" in "$source/"*|"$here/"*) exit 1 ;; esac
     case "$source/" in "$work/"*) exit 1 ;; esac
     case "$here/" in "$work/"*) exit 1 ;; esac
     mkdir "$work"
-    mkdir "$out" "$work/installer" "$work/smoke"
+    mkdir "$packed" "$work/installer"
     python3 "$verify" source "$source" checkout
     python3 "$verify" packager "$source"
     python3 "$verify" record-tree "$source" "$work/tracked.json"
@@ -97,7 +133,7 @@ case "$mode" in
     cat "$work/tracked.sha256"
 
     # Exercise the same offline container before the connected installer runs.
-    offline isolation
+    preflight
     build_inputs=(
       --mount "type=bind,src=$source,dst=$checkout,readonly,bind-recursive=disabled"
       --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly"
@@ -114,12 +150,12 @@ case "$mode" in
       --entrypoint /bin/bash "$image" /checks/trial.sh verify-install-in-container
     docker run "${container[@]}" "${readonly_root[@]}" "${build_inputs[@]}" --network none \
       --mount "$installer_mount" \
-      --mount "type=bind,src=$out,dst=/out,bind-recursive=disabled" \
+      --mount "type=bind,src=$packed,dst=/out,bind-recursive=disabled" \
       --entrypoint /bin/bash "$image" /checks/trial.sh pack-in-container
     sha256sum -c "$work/tracked.sha256"
     python3 "$verify" source "$source" checkout
     python3 "$verify" verify-tree "$source" "$work/tracked.json"
-    python3 "$verify" package "$out" "$PLATFORM"
+    python3 "$verify" package "$packed" "$PLATFORM" --packed
     ;;
   build-in-container)
     python3 "$verify" build-scope
@@ -163,18 +199,26 @@ case "$mode" in
     pack
     ;;
   smoke|prepare)
-    [[ -d "$out" && ! -L "$out" ]]
-    [[ -d "$work/smoke" && ! -L "$work/smoke" ]]
+    test "$uid" != 0
+    work="$(realpath -e "$RUNNER_TEMP")/prebuilt-$PLATFORM-trial"
+    out="$work/out"
+    packed="$work/packed"
+    [[ -d "$work" && ! -L "$work" ]]
+    [[ -d "$packed" && ! -L "$packed" ]]
     [[ -f "$work/tracked.json" && ! -L "$work/tracked.json" ]]
-    python3 "$verify" package "$out" "$PLATFORM"
-    offline "$mode"
-    if [[ $mode == prepare ]]; then exit 0; fi
-    [[ -f "$work/smoke/results.tsv" && ! -L "$work/smoke/results.tsv" ]]
-    cp -- "$work/smoke/results.tsv" "$out/results.tsv"
-    python3 "$verify" receipt "$out" "$PLATFORM" "${GITHUB_SHA:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" \
-      > "$work/verified.json"
-    mv -- "$work/verified.json" "$out/verified.json"
-    python3 "$verify" download "$out" "$PLATFORM" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+    if [[ $mode == smoke && ( -e "$out" || -L "$out" ) ]]; then
+      echo 'Linux trial upload directory already exists' >&2
+      exit 1
+    fi
+    python3 "$verify" package "$packed" "$PLATFORM" --packed
+    scratch=$(mktemp -d "$work/.scratch.XXXXXXXX")
+    trap 'rc=$?; remove_worker || echo "Linux trial scratch cleanup failed" >&2; exit "$rc"' EXIT
+    worker_dirs
+    evidence=$(mktemp -d "$work/.smoke.XXXXXXXX")
+    source "$here/smoke.sh"
+    remove_worker
+    trap - EXIT
+    if [[ $mode == smoke ]]; then finalize; fi
     ;;
   *) exit 64 ;;
 esac

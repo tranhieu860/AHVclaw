@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -244,16 +245,34 @@ def receipt(directory, platform, workflow, run_id, attempt):
     }
 
 
-def verify_download(directory, platform, workflow, run_id, attempt):
+def verify_layout(directory, names, message):
     paths = list(directory.iterdir())
-    require({path.name for path in paths} == {*package_names(platform), RESULTS, RECEIPT}
-            and all(stat.S_ISREG(path.lstat().st_mode) for path in paths),
-            "expected exactly four regular artifact files")
+    require({path.name for path in paths} == set(names)
+            and all(stat.S_ISREG(path.lstat().st_mode) for path in paths), message)
+
+
+def verify_packed_layout(directory, platform):
+    verify_layout(directory, package_names(platform), "expected exactly two regular package files")
+
+
+def verify_download(directory, platform, workflow, run_id, attempt):
+    verify_layout(directory, (*package_names(platform), RESULTS, RECEIPT),
+                  "expected exactly four regular artifact files")
     expected = receipt(directory, platform, workflow, run_id, attempt)
     observed = json.loads((directory / RECEIPT).read_bytes())
     require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
             "receipt does not match expected run and downloaded files")
     return expected
+
+
+def assemble(packed, results, stage, platform, workflow, run_id, attempt):
+    verify_packed_layout(packed, platform)
+    for name in package_names(platform):
+        shutil.copyfile(packed / name, stage / name)
+    shutil.copyfile(results, stage / RESULTS)
+    expected = receipt(stage, platform, workflow, run_id, attempt)
+    (stage / RECEIPT).write_text(json.dumps(expected, indent=2) + "\n")
+    return verify_download(stage, platform, workflow, run_id, attempt)
 
 
 def main():
@@ -283,9 +302,17 @@ def main():
         part = modes.add_parser(mode)
         part.add_argument("directory", type=Path)
         part.add_argument("platform", choices=LANES)
-        if mode != "package":
+        if mode == "package":
+            part.add_argument("--packed", action="store_true")
+        else:
             for name in ("workflow", "run_id", "attempt"):
                 part.add_argument(name)
+    assembly = modes.add_parser("assemble")
+    for name in ("packed", "results", "stage"):
+        assembly.add_argument(name, type=Path)
+    assembly.add_argument("platform", choices=LANES)
+    for name in ("workflow", "run_id", "attempt"):
+        assembly.add_argument(name)
     args = parser.parse_args()
     if args.mode == "validate":
         approved(args.tag, args.commit, args.tree)
@@ -312,8 +339,14 @@ def main():
     elif args.mode == "probe-result":
         print(probe_result(args.name, args.status, args.log))
     elif args.mode == "package":
+        if args.packed:
+            verify_packed_layout(args.directory, args.platform)
         files = verify_package(args.directory, args.platform)
         print(json.dumps(files, indent=2))
+    elif args.mode == "assemble":
+        expected = assemble(args.packed, args.results, args.stage, args.platform,
+                            args.workflow, args.run_id, args.attempt)
+        print(json.dumps(expected, indent=2))
     else:
         verify = verify_download if args.mode == "download" else receipt
         expected = verify(args.directory, args.platform, args.workflow, args.run_id, args.attempt)
