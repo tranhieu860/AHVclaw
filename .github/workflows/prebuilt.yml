@@ -12,6 +12,7 @@
 # workflow_dispatch rebuilds an existing tag; `publish` attaches the result to
 # that tag's release (replacing assets of the same name), otherwise it is only
 # kept as a workflow artifact for testing.
+# The ci/prebuilt-arm-workflow-* branches are reserved for ARM-only trials.
 #
 # The build jobs run third-party install scripts (pnpm install), so they get a
 # read-only token and do not keep it in .git/config; only the publish job,
@@ -29,6 +30,16 @@ on:
         description: attach the archives to that tag's release
         type: boolean
         default: false
+      arm_trial:
+        description: build and smoke only an ARM archive from a staging branch
+        type: boolean
+        default: false
+      source_sha:
+        description: full product commit SHA for the ARM trial
+        type: string
+      source_tree:
+        description: full product tree SHA for the ARM trial
+        type: string
 permissions:
   contents: read
 env:
@@ -38,6 +49,7 @@ env:
   DSH_TELEMETRY_DISABLED: '1'
 jobs:
   linux-x64:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.arm_trial && !startsWith(github.ref, 'refs/heads/ci/prebuilt-arm-workflow-'))
     runs-on: ubuntu-24.04
     container: quay.io/pypa/manylinux_2_28_x86_64
     timeout-minutes: 90
@@ -120,7 +132,7 @@ jobs:
           retention-days: 7
           compression-level: 0
   linux-arm64:
-    if: github.event_name == 'push' || inputs.publish
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.arm_trial && !startsWith(github.ref, 'refs/heads/ci/prebuilt-arm-workflow-'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -166,8 +178,62 @@ jobs:
           path: out/
           retention-days: 7
           compression-level: 0
+  linux-arm64-trial:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/ci/prebuilt-arm-workflow-') && inputs.arm_trial && !inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      SOURCE_TREE: ${{ inputs.source_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: workflow
+          persist-credentials: false
+      - name: Validate trial inputs
+        run: bash workflow/scripts/prod/prebuilt-arm-trial.sh validate
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          fetch-tags: false
+          persist-credentials: false
+      - name: Verify product checkout
+        run: bash workflow/scripts/prod/prebuilt-arm-trial.sh source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          architecture: arm64
+      - name: Prepare the ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd build-essential python3 pkg-config bubblewrap binutils iproute2
+          # Ubuntu's hosted runner restricts unprivileged user namespaces.
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          corepack enable
+      - name: Build and pack the exact product source
+        run: bash workflow/scripts/prod/prebuilt-arm-trial.sh build
+      - name: Smoke the packed ARM archive
+        run: bash workflow/scripts/prod/prebuilt-arm-trial.sh smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ahv-cli-${{ env.TAG }}-linux-arm64-trial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/prebuilt-arm-trial/out/ahv-cli-${{ env.TAG }}-linux-arm64.tar.zst
+            ${{ runner.temp }}/prebuilt-arm-trial/out/${{ env.TAG }}-linux-arm64.json
+            ${{ runner.temp }}/prebuilt-arm-trial/out/arm-verified.json
+            ${{ runner.temp }}/prebuilt-arm-trial/out/results.tsv
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   publish:
-    if: github.event_name == 'push' || inputs.publish
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.arm_trial && !startsWith(github.ref, 'refs/heads/ci/prebuilt-arm-workflow-'))
     needs: [linux-x64, linux-arm64]
     runs-on: ubuntu-24.04
     permissions:

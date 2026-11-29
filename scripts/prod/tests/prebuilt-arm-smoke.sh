@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export HOME=/verify/home DSH_HOME=/verify/home/.dsh DSH_TELEMETRY_DISABLED=1 NO_COLOR=1
+prefix='/verify/cli home'
+src="$prefix/src"
+archive="/out/ahv-cli-${TAG:?}-linux-arm64.tar.zst"
+short_sha="${SOURCE_SHA:0:10}"
+mkdir "$HOME" "$prefix" /verify/probes
+
+probe() {
+  local label=$1 seconds=$2 rc=0
+  shift 2
+  timeout --kill-after=10s "$seconds" "$@" > "/verify/probes/$label.log" 2>&1 || rc=$?
+  printf '%s\t%s\n' "$label" "$rc" | tee -a /verify/results.tsv
+  cat "/verify/probes/$label.log"
+  return "$rc"
+}
+
+probe ABI 30 bash -ec '
+  test "$(uname -sm)" = "Linux aarch64"
+  test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
+  node -e "const a = require(\"node:assert/strict\"); a.equal(process.arch,\"arm64\"); a.equal(process.versions.modules,\"127\"); a.equal(process.version,process.env.AHV_SMOKE_NODE); a.equal(process.report.getReport().header.glibcVersionRuntime,\"2.39\")"
+'
+probe isolated 30 bash -ec '
+  test "$(ip -o link show | wc -l)" = 1
+  ip -o link show lo
+  test -z "$(ip route show)"
+  test -z "$(ls -A /home)"
+  test -z "${SSH_AUTH_SOCK:-}${AHV_API_KEY:-}${NODE_PATH:-}${GITHUB_WORKSPACE:-}"
+'
+probe tar-shims 300 bash -o pipefail -c 'zstd -dc -- "$1" | python3 /checks/prebuilt-arm-verify.py tar-shims' bash "$archive"
+probe extract 300 bash -o pipefail -c 'zstd -dc -- "$1" | tar --no-same-owner -xf - -C "$2"' bash "$archive" "$prefix"
+probe stamp 30 bash -ec '
+  test ! -e "$1/.git"
+  printf "%s\n" "$2" "$3" | cmp - "$1/AHV_VERSION"
+' bash "$src" "$TAG" "$short_sha"
+
+# Run the launcher portion of the packaged installer against a clean prefix
+# with spaces, as the prebuilt install does after extracting the archive.
+export SRC="$src" AHV_HOME="$prefix" AHV_BIN='/verify/linked bin'
+sed -n '/^mkdir -p "\$AHV_BIN"/,/^log "OK Symlink/p' "$src/scripts/prod/install.sh" > /verify/launcher-fragment.sh
+log() { printf '%s\n' "$*"; }
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+export -f log fail
+probe launcher-install 30 bash -ec '
+  bash -eu /verify/launcher-fragment.sh
+  test -L "$AHV_BIN/ahv"
+  test "$(readlink -f "$AHV_BIN/ahv")" = "$AHV_HOME/bin/ahv"
+'
+for launcher in launcher wrapper; do
+  bin="$AHV_BIN/ahv"
+  if [[ $launcher = wrapper ]]; then bin="$AHV_HOME/bin/ahv"; fi
+  probe "$launcher" 30 bash -eoc pipefail '"$1" --version | grep -F "ahv $2 (commit $3"' bash "$bin" "$TAG" "$short_sha"
+done
+
+probe tracked-tree 300 python3 /checks/prebuilt-arm-verify.py verify-tree "$src" /verify/tracked.json
+pins=$(python3 /checks/prebuilt-arm-verify.py pins)
+probe lock-pins-client 120 node /checks/tests/prebuilt-arm-installed.mjs pins "$src" "$pins"
+probe shim-inodes 150 python3 /checks/prebuilt-arm-verify.py shims "$src"
+probe shim-root 30 "$src/node_modules/.bin/tsx" --version
+probe shim-nested 30 env NODE_OPTIONS=--require=/checks/tests/prebuilt-arm-shim.cjs "AHV_SMOKE_SRC=$src" \
+  "$src/apps/cli/node_modules/.bin/cordis"
+probe shim-bin 120 "$src/node_modules/.bin/tsx" "$src/apps/cli/src/bin.ts" --version
+probe native-elf 30 bash -eoc pipefail 'readelf -h "$1" | tee /dev/stderr | grep -E "Machine:[[:space:]]+AArch64$"' \
+  bash "$src/native/system/packages/linux-arm64/bin/glibc/system.node"
+probe native 60 node /checks/tests/prebuilt-arm-installed.mjs native "$src"
+probe keep-session 300 bash -eoc pipefail '
+  printf "%s  %s\n" 25544d6b895bff7575c5605c9ec6e3f00676ca168fffeac89fd105fb8c6bceee "$1" | sha256sum -c -
+  node "$1" "$2" | tee /verify/keep-session.log
+  grep -Fx "83 passed, 0 failed" /verify/keep-session.log
+' bash "$src/scripts/prod/tests/test-subscriptions-keep-session.mjs" "$src"
+probe no-telemetry 150 bash "$src/scripts/prod/tests/test-no-telemetry.sh" "$src" --strict
+probe playwright 150 bash "$src/scripts/prod/tests/test-browser-playwright.sh" "$src" --strict
+probe catalog-list-show-run 600 node /checks/tests/prebuilt-arm-catalog.mjs catalog "$src" "$AHV_BIN/ahv"
+probe open-resume 600 node /checks/tests/prebuilt-arm-catalog.mjs resume "$src" "$AHV_BIN/ahv"
