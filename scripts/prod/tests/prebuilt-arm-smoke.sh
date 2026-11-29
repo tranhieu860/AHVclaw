@@ -12,8 +12,9 @@ probe() {
   local label=$1 seconds=$2 rc=0
   shift 2
   timeout --kill-after=10s "$seconds" "$@" > "/verify/probes/$label.log" 2>&1 || rc=$?
-  printf '%s\t%s\n' "$label" "$rc" | tee -a /verify/results.tsv
   cat "/verify/probes/$label.log"
+  python3 /checks/prebuilt-arm-verify.py probe-result "$label" "$rc" "/verify/probes/$label.log" \
+    | tee -a /verify/results.tsv
   return "$rc"
 }
 
@@ -35,6 +36,9 @@ probe stamp 30 bash -ec '
   test ! -e "$1/.git"
   printf "%s\n" "$2" "$3" | cmp - "$1/AHV_VERSION"
 ' bash "$src" "$TAG" "$short_sha"
+probe catalog-fixture-input 30 bash -ec '
+  printf "%s  %s\n" 3d573f9b0b21c87035e2e075ee47e780076e4b10ed0f75068b88603834d430b3 "$1" | sha256sum -c -
+' bash "$src/scripts/prod/tests/fixtures/antigravity/catalog-standard.json"
 
 # Run the launcher portion of the packaged installer against a clean prefix
 # with spaces, as the prebuilt install does after extracting the archive.
@@ -51,8 +55,12 @@ probe launcher-install 30 bash -ec '
 for launcher in launcher wrapper; do
   bin="$AHV_BIN/ahv"
   if [[ $launcher = wrapper ]]; then bin="$AHV_HOME/bin/ahv"; fi
-  probe "$launcher" 30 bash -eoc pipefail '"$1" --version | grep -F "ahv $2 (commit $3"' bash "$bin" "$TAG" "$short_sha"
+  probe "$launcher" 30 "$bin" --version
 done
+probe version 30 bash -ec '
+  expected="ahv $1 (commit $2, dsh $3)"
+  for log in /verify/probes/{launcher,wrapper}.log; do grep -Fx -- "$expected" "$log"; done
+' bash "$TAG" "$short_sha" 0.2.1-rc.3
 
 probe tracked-tree 300 python3 /checks/prebuilt-arm-verify.py verify-tree "$src" /verify/tracked.json
 pins=$(python3 /checks/prebuilt-arm-verify.py pins)
@@ -68,7 +76,7 @@ probe native 60 node /checks/tests/prebuilt-arm-installed.mjs native "$src"
 probe keep-session 300 bash -eoc pipefail '
   printf "%s  %s\n" 25544d6b895bff7575c5605c9ec6e3f00676ca168fffeac89fd105fb8c6bceee "$1" | sha256sum -c -
   node "$1" "$2" | tee /verify/keep-session.log
-  grep -Fx "83 passed, 0 failed" /verify/keep-session.log
+  grep -Fxq "83 passed, 0 failed" /verify/keep-session.log
 ' bash "$src/scripts/prod/tests/test-subscriptions-keep-session.mjs" "$src"
 probe no-telemetry 150 bash "$src/scripts/prod/tests/test-no-telemetry.sh" "$src" --strict
 probe playwright 150 bash "$src/scripts/prod/tests/test-browser-playwright.sh" "$src" --strict

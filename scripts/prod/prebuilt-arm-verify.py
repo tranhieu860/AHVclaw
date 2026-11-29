@@ -16,16 +16,23 @@ SOURCE_SHA = "da73dccb826d11ba65e506fdceef91acb034841b"
 SOURCE_TREE = "f8d245a9663916de265132c0a73a72928ab6f3f9"
 PLATFORM = "linux-arm64"
 CORE = "0.2.1-rc.3"
+NODE = "v22.22.2"
 ARCHIVE = f"ahv-cli-{TAG}-{PLATFORM}.tar.zst"
 MANIFEST = f"{TAG}-{PLATFORM}.json"
 RESULTS = "results.tsv"
 RECEIPT = "arm-verified.json"
 PROBES = (
-    "ABI", "isolated", "tar-shims", "extract", "stamp", "launcher-install", "launcher",
-    "wrapper", "tracked-tree", "lock-pins-client", "shim-inodes", "shim-root",
+    "ABI", "isolated", "tar-shims", "extract", "stamp", "catalog-fixture-input",
+    "launcher-install", "launcher", "wrapper", "version", "tracked-tree",
+    "lock-pins-client", "shim-inodes", "shim-root",
     "shim-nested", "shim-bin", "native-elf", "native", "keep-session",
     "no-telemetry", "playwright", "catalog-list-show-run", "open-resume",
 )
+PROBE_EVIDENCE = {
+    "tracked-tree": "matched 16465/16465 tracked paths against the exact checkout",
+    "keep-session": "83 passed, 0 failed",
+    "catalog-list-show-run": "5/5 fixture operations passed",
+}
 PINS = {
     "dshmarket": "1.85.0",
     "superpowers-dsh": "0.5.0",
@@ -117,34 +124,70 @@ def verify_shims(prefix):
 
 
 def verify_package(directory, node):
-    manifest = json.loads((directory / MANIFEST).read_text())
+    manifest_bytes = (directory / MANIFEST).read_bytes()
+    manifest = json.loads(manifest_bytes)
     require(manifest["version"] == TAG and manifest["core"] == CORE, "wrong version or core")
     require(set(manifest["packages"]) == {PLATFORM}, "expected only linux-arm64")
     entry = manifest["packages"][PLATFORM]
     require(entry["file"] == ARCHIVE, "wrong archive name")
     require(entry["glibc"] == entry["glibc_build"] == "2.39", "wrong glibc")
-    require(re.fullmatch(r"v22\.\d+\.\d+", node) and entry["node"] == node, "wrong Node version")
+    require(node == entry["node"] == NODE, "wrong Node version")
     require(type(entry["size"]) is int and entry["size"] > 0, "invalid archive size")
-    files = {name: fingerprint(directory / name) for name in (ARCHIVE, MANIFEST)}
+    files = {
+        ARCHIVE: fingerprint(directory / ARCHIVE),
+        MANIFEST: {"sha256": hashlib.sha256(manifest_bytes).hexdigest(), "size": len(manifest_bytes)},
+    }
     require(files[ARCHIVE] == {field: entry[field] for field in ("sha256", "size")},
             "archive differs from manifest (SHA256 or size)")
-    return files
+    return entry, files
+
+
+def probe_result(name, status, log):
+    require(name in PROBES, f"unknown ARM smoke probe: {name}")
+    fields = [name, str(status)]
+    if status == 0 and name in PROBE_EVIDENCE:
+        line = PROBE_EVIDENCE[name]
+        require(line in log.read_text().splitlines(), f"{name} log lacks its passing result")
+        fields.append(line)
+    return "\t".join(fields)
+
+
+def verify_results(path):
+    data = path.read_bytes()
+    expected = []
+    for name in PROBES:
+        fields = [name, "0"]
+        if name in PROBE_EVIDENCE:
+            fields.append(PROBE_EVIDENCE[name])
+        expected.append("\t".join(fields) + "\n")
+    require(data == "".join(expected).encode(), "incomplete ARM smoke or missing probe evidence")
+    return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
 
 def receipt(directory, node, workflow, run_id, attempt):
     require(re.fullmatch(r"[0-9a-f]{40}", workflow), "invalid workflow commit")
     require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, attempt)), "invalid run ID or attempt")
-    files = verify_package(directory, node)
-    result = directory / RESULTS
-    require(result.read_text().splitlines() == [f"{name}\t0" for name in PROBES], "incomplete ARM smoke")
-    files[RESULTS] = fingerprint(result)
-    return {
-        "schema": 1, "version": TAG, "source_commit": SOURCE_SHA, "source_tree": SOURCE_TREE,
+    entry, files = verify_package(directory, node)
+    files[RESULTS] = verify_results(directory / RESULTS)
+    return entry, {
+        "schema": 2, "version": TAG, "source_commit": SOURCE_SHA, "source_tree": SOURCE_TREE,
         "workflow_commit": workflow, "run_id": run_id, "run_attempt": attempt,
         "platform": PLATFORM, "runner": "ubuntu-24.04-arm", "os": "ubuntu-24.04",
         "glibc": "2.39", "node": node, "abi": 127, "pnpm": "11.28.5", "pins": PINS,
         "probes_passed": len(PROBES), "files": files,
     }
+
+
+def verify_download(directory, node, workflow, run_id, attempt):
+    paths = list(directory.iterdir())
+    require({path.name for path in paths} == {ARCHIVE, MANIFEST, RESULTS, RECEIPT}
+            and all(stat.S_ISREG(path.lstat().st_mode) for path in paths),
+            "expected exactly four regular artifact files")
+    entry, expected = receipt(directory, node, workflow, run_id, attempt)
+    observed = json.loads((directory / RECEIPT).read_bytes())
+    require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "receipt does not match expected run and downloaded files")
+    return entry, expected
 
 
 def main():
@@ -164,6 +207,10 @@ def main():
     modes.add_parser("tar-shims")
     modes.add_parser("pins")
     modes.add_parser("shims").add_argument("root", type=Path)
+    probe = modes.add_parser("probe-result")
+    probe.add_argument("name")
+    probe.add_argument("status", type=int)
+    probe.add_argument("log", type=Path)
     for mode in ("package", "receipt", "download"):
         part = modes.add_parser(mode)
         part.add_argument("directory", type=Path)
@@ -186,15 +233,14 @@ def main():
         print(json.dumps(PINS))
     elif args.mode == "shims":
         verify_shims(args.root)
+    elif args.mode == "probe-result":
+        print(probe_result(args.name, args.status, args.log))
     elif args.mode == "package":
-        print(json.dumps(verify_package(args.directory, args.node), indent=2))
+        _, files = verify_package(args.directory, args.node)
+        print(json.dumps(files, indent=2))
     else:
-        expected = receipt(args.directory, args.node, args.workflow, args.run_id, args.attempt)
-        if args.mode == "download":
-            require({path.name for path in args.directory.iterdir()} == {*expected["files"], RECEIPT},
-                    "unexpected artifact contents")
-            observed = json.loads((args.directory / RECEIPT).read_text())
-            require(observed == expected, "receipt does not match expected run and downloaded files")
+        verify = verify_download if args.mode == "download" else receipt
+        _, expected = verify(args.directory, args.node, args.workflow, args.run_id, args.attempt)
         print(json.dumps(expected, indent=2))
 
 
