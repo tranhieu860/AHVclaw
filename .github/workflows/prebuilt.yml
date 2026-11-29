@@ -184,30 +184,12 @@ jobs:
   linux-x64-trial:
     if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/ci/prebuilt-linux-workflow-') && inputs.linux_trial == 'linux-x64' && !inputs.publish
     runs-on: ubuntu-24.04
-    container:
-      image: quay.io/pypa/manylinux_2_28_x86_64
-      # bwrap needs nested user and mount namespaces for archive smoke.
-      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     timeout-minutes: 90
     env:
       PLATFORM: linux-x64
       SOURCE_SHA: ${{ inputs.source_sha }}
       SOURCE_TREE: ${{ inputs.source_tree }}
     steps:
-      - name: Prepare manylinux 2.28 toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          dnf install -y -q git zstd xz bubblewrap binutils iproute
-          git config --global --add safe.directory '*'
-          cd /tmp
-          curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
-          curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " node-v$NODE_VERSION-linux-x64.tar.xz\$" | sha256sum -c -
-          mkdir -p /opt/node
-          tar -xJf "node-v$NODE_VERSION-linux-x64.tar.xz" -C /opt/node --strip-components=1
-          PATH="/opt/node/bin:$PATH" corepack enable
-          echo /opt/node/bin >> "$GITHUB_PATH"
-          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -222,6 +204,8 @@ jobs:
           path: source
           fetch-tags: false
           persist-credentials: false
+      - name: Prepare trial toolchain
+        run: bash workflow/.github/prebuilt-trial/trial.sh toolchain
       - name: Build and pack pinned product source
         run: bash workflow/.github/prebuilt-trial/trial.sh build
       - name: Smoke the archive from a clean prefix
@@ -242,19 +226,6 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       SOURCE_TREE: ${{ inputs.source_tree }}
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          architecture: arm64
-      - name: Prepare native Ubuntu 24.04 toolchain
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd build-essential python3 pkg-config bubblewrap binutils iproute2
-          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          corepack enable
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -269,6 +240,8 @@ jobs:
           path: source
           fetch-tags: false
           persist-credentials: false
+      - name: Prepare trial toolchain
+        run: bash workflow/.github/prebuilt-trial/trial.sh toolchain
       - name: Build and pack pinned product source
         run: bash workflow/.github/prebuilt-trial/trial.sh build
       - name: Smoke the archive from a clean prefix

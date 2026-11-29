@@ -3,24 +3,43 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
 verify="$here/verify.py"
-mode=${1:?validate, build, pack, prepare, or smoke}
+mode=${1:?validate, toolchain, build, build-in-container, pack, prepare, or smoke}
 python3 "$verify" validate "${TAG:?}" "${SOURCE_SHA:?}" "${SOURCE_TREE:?}"
 if [[ $mode == validate ]]; then exit 0; fi
 
 case "${PLATFORM:?}" in
-  linux-x64) arch=X64 machine=x86_64 node_arch=x64 glibc=2.28 ;;
-  linux-arm64) arch=ARM64 machine=aarch64 node_arch=arm64 glibc=2.39 ;;
+  linux-x64) arch=X64 machine=x86_64 node_arch=x64 glibc=2.28 base=quay.io/pypa/manylinux_2_28_x86_64 ;;
+  linux-arm64) arch=ARM64 machine=aarch64 node_arch=arm64 glibc=2.39 base=ubuntu:24.04 ;;
   *) exit 64 ;;
 esac
-checkout="${GITHUB_WORKSPACE:?}/source"
 work="${RUNNER_TEMP:?}/prebuilt-$PLATFORM-trial"
+if [[ $mode == build-in-container ]]; then work=/trial; fi
 out="$work/out"
 src="$work/install/src"
 node_version=v${NODE_VERSION:?}
+image="ahv-prebuilt-trial:$PLATFORM"
+
+container=(
+  --rm --pull=never --cap-drop=ALL --security-opt=no-new-privileges
+  --user "$(id -u):$(id -g)" --workdir /tmp
+  --mount "type=bind,src=$here,dst=/checks,readonly"
+)
+
+offline() {
+  docker run "${container[@]}" --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 \
+    --mount "type=bind,src=$out,dst=/out,readonly" \
+    --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly" \
+    --mount "type=bind,src=$work/smoke,dst=/verify" \
+    --entrypoint /usr/bin/env "$image" -i \
+    PATH=/opt/node/bin:/opt/python/cp312-cp312/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 SHELL=/bin/bash \
+    TAG="$TAG" SOURCE_SHA="$SOURCE_SHA" AHV_SMOKE_NODE="$node_version" \
+    PLATFORM="$PLATFORM" GLIBC="$glibc" NODE_ARCH="$node_arch" MACHINE="$machine" \
+    /bin/bash /checks/smoke.sh "$1"
+}
 
 pack() {
   python3 "$verify" source "$src" clone
-  python3 "$verify" verify-tree "$src" "$work/smoke/tracked.json"
+  python3 "$verify" verify-tree "$src" "$work/tracked.json"
   python3 "$verify" packager "$src"
   if [[ "$(git -C "$src" rev-parse "refs/tags/$TAG^{commit}")" != "$SOURCE_SHA" ]]; then
     echo 'installer clone tag mismatch' >&2
@@ -34,10 +53,29 @@ pack() {
 }
 
 case "$mode" in
+  toolchain)
+    test "${RUNNER_ARCH:?}" = "$arch"
+    test "$(uname -sm)" = "Linux $machine"
+    docker build --build-arg BASE="$base" --build-arg NODE_VERSION="$NODE_VERSION" -t "$image" - < "$here/Dockerfile"
+    ;;
   build)
+    df -Pk "$RUNNER_TEMP"
+    mkdir "$work"
+    mkdir "$out" "$work/build-home" "$work/smoke"
+    # Exercise the same offline container before the connected installer runs.
+    touch "$work/tracked.json"
+    offline isolation
+    docker run "${container[@]}" \
+      --mount "type=bind,src=${GITHUB_WORKSPACE:?}/source,dst=/checkout/source" \
+      --mount "type=bind,src=$work,dst=/trial" \
+      --env TAG --env PLATFORM --env SOURCE_SHA --env SOURCE_TREE --env NODE_VERSION \
+      --env RUNNER_ARCH --env RUNNER_TEMP=/trial --env DSH_TELEMETRY_DISABLED=1 \
+      --entrypoint /bin/bash "$image" /checks/trial.sh build-in-container
+    ;;
+  build-in-container)
+    checkout=/checkout/source
     python3 "$verify" source "$checkout" checkout
     python3 "$verify" packager "$checkout"
-    df -Pk "$RUNNER_TEMP"
     test "${RUNNER_ARCH:?}" = "$arch"
     test "$(uname -sm)" = "Linux $machine"
     test "$(getconf GNU_LIBC_VERSION)" = "glibc $glibc"
@@ -48,13 +86,10 @@ case "$mode" in
       grep -Eq '^CPU implementer[[:space:]]*:' /proc/cpuinfo
     fi
     node -e 'const a = require("node:assert/strict"); a.equal(process.arch, process.argv[1]); a.equal(process.versions.modules, "127"); a.equal(process.report.getReport().header.glibcVersionRuntime, process.argv[2])' "$node_arch" "$glibc"
-    bwrap --unshare-user --unshare-net --ro-bind / / --die-with-parent -- /usr/bin/true
     python3 --version
     gcc -dumpfullversion
 
-    mkdir "$work"
-    mkdir "$out" "$work/build-home" "$work/smoke"
-    python3 "$verify" record-tree "$checkout" "$work/smoke/tracked.json"
+    python3 "$verify" record-tree "$checkout" "$work/tracked.json"
     git -C "$checkout" -c user.name='GitHub Actions' -c user.email='actions@github.com' \
       tag --annotate --no-sign "$TAG" "$SOURCE_SHA" -m 'Linux prebuilt trial'
     git -C "$checkout" -c core.abbrev=10 describe --tags --always --dirty > "$work/checkout-stamp"
@@ -76,24 +111,13 @@ case "$mode" in
     pack
     ;;
   smoke|prepare)
+    [[ -d "$out" && ! -L "$out" ]]
+    [[ -d "$work/smoke" && ! -L "$work/smoke" ]]
+    [[ -f "$work/tracked.json" && ! -L "$work/tracked.json" ]]
     python3 "$verify" package "$out" "$PLATFORM"
-    node_bin=$(realpath "$(command -v node)")
-    python_path=$(dirname "$(command -v python3)")
-    lib64=()
-    if [[ -L /lib64 ]]; then lib64=(--symlink usr/lib64 /lib64); fi
-    bwrap --die-with-parent --unshare-user --unshare-pid --unshare-uts --unshare-ipc --unshare-net \
-      --clearenv --tmpfs / --ro-bind /usr /usr \
-      --ro-bind-try /opt/python /opt/python --ro-bind-try /opt/_internal /opt/_internal \
-      --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib "${lib64[@]}" \
-      --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
-      --ro-bind-try /etc/alternatives /etc/alternatives --proc /proc --dev /dev \
-      --dir /tmp --dir /home --bind "$work/smoke" /verify --ro-bind "$out" /out \
-      --ro-bind "$here" /checks --ro-bind "$node_bin" /runtime/bin/node \
-      --setenv PATH "/runtime/bin:$python_path:/usr/sbin:/usr/bin:/bin" --setenv LANG C.UTF-8 \
-      --setenv TAG "$TAG" --setenv SOURCE_SHA "$SOURCE_SHA" --setenv AHV_SMOKE_NODE "$node_version" \
-      --setenv PLATFORM "$PLATFORM" --setenv GLIBC "$glibc" --setenv NODE_ARCH "$node_arch" \
-      --setenv MACHINE "$machine" --chdir /tmp /bin/bash /checks/smoke.sh "$mode"
+    offline "$mode"
     if [[ $mode == prepare ]]; then exit 0; fi
+    [[ -f "$work/smoke/results.tsv" && ! -L "$work/smoke/results.tsv" ]]
     cp -- "$work/smoke/results.tsv" "$out/results.tsv"
     python3 "$verify" receipt "$out" "$PLATFORM" "${GITHUB_SHA:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" \
       > "$work/verified.json"

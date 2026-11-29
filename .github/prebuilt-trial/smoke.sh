@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 export HOME=/verify/home DSH_HOME=/verify/home/.dsh DSH_TELEMETRY_DISABLED=1 NO_COLOR=1
+mode=${1:?isolation, prepare, or smoke}
+if [[ $mode == isolation ]]; then
+  exec python3 /checks/isolation.py
+fi
 prefix='/verify/cli home'
 src="$prefix/src"
 archive="/out/ahv-cli-${TAG:?}-${PLATFORM:?}.tar.zst"
@@ -18,26 +22,23 @@ probe() {
   return "$rc"
 }
 
-if [[ ${1:-} != prepare ]]; then
+if [[ $mode == smoke ]]; then
   probe ABI 30 bash -ec '
     test "$(uname -sm)" = "Linux $MACHINE"
     test "$(getconf GNU_LIBC_VERSION)" = "glibc $GLIBC"
     node -e "const a = require(\"node:assert/strict\"); a.equal(process.arch,process.env.NODE_ARCH); a.equal(process.versions.modules,\"127\"); a.equal(process.version,process.env.AHV_SMOKE_NODE); a.equal(process.report.getReport().header.glibcVersionRuntime,process.env.GLIBC)"
   '
-  probe isolated 30 bash -ec '
-    test "$(ip -o link show | wc -l)" = 1
-    ip -o link show lo
-    test -z "$(ip route show)"
-    test -z "$(ls -A /home)"
-    test -z "${SSH_AUTH_SOCK:-}${AHV_API_KEY:-}${NODE_PATH:-}${GITHUB_WORKSPACE:-}"
-  '
+  probe isolated 30 python3 /checks/isolation.py
+else
+  test "$mode" = prepare
+  python3 /checks/isolation.py
 fi
 probe tar-shims 300 bash -o pipefail -c 'zstd -dc -- "$1" | python3 /checks/verify.py tar-shims' bash "$archive"
 probe extract 300 bash -o pipefail -c 'zstd -dc -- "$1" | tar --no-same-owner --same-permissions -xf - -C "$2"' bash "$archive" "$prefix"
 test ! -e "$src/.git"
 probe stamp 30 python3 /checks/verify.py stamp "$src"
 probe catalog-fixture-input 30 python3 /checks/verify.py helper "$src"
-probe tracked-tree 300 python3 /checks/verify.py verify-tree "$src" /verify/tracked.json
+probe tracked-tree 300 python3 /checks/verify.py verify-tree "$src" /tracked.json
 
 # Run the launcher portion of the packaged installer against a clean prefix
 # with spaces, as the prebuilt install does after extracting the archive.
@@ -67,7 +68,7 @@ probe relocation 150 bash -ec '
   bash "$1"
   echo "relocation shim mode 0751 and relative paths verified"
 ' bash "$src/scripts/prod/tests/test-build-prebuilt-relocation.sh"
-if [[ ${1:-} == prepare ]]; then exit 0; fi
+if [[ $mode == prepare ]]; then exit 0; fi
 pins=$(python3 /checks/verify.py pins)
 probe lock-pins-client 120 node /checks/installed.mjs pins "$src" "$pins"
 probe shim-inodes 150 python3 /checks/verify.py shims "$src"
