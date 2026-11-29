@@ -113,6 +113,49 @@ PY
   exit 0
 fi
 
+# pnpm's Linux shims locate their entry point from basedir. Use that anchor
+# for the module search paths and target metadata shipped in the archive.
+python3 - "$src" <<'PY'
+import os, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+prefix = os.fsencode(root) + b"/"
+node_path = re.compile(rb'(?m)^([ \t]*export NODE_PATH=")([^"\r\n]+)(")$')
+shim_target = re.compile(rb"(?m)^(# cmd-shim-target=)([^\r\n]+)$")
+
+for base, dirs, files in os.walk(root):
+    dirs[:] = [d for d in dirs if d != ".git"]
+    directory = Path(base)
+    if directory.name != ".bin" or directory.parent.name != "node_modules":
+        continue
+    anchor = os.fsencode(directory)
+
+    def relocate(match):
+        entries = match[2].split(b":")
+        for i, entry in enumerate(entries):
+            if entry.startswith(prefix):
+                relative = os.path.relpath(entry, anchor)
+                entries[i] = b"$basedir/" + re.sub(rb'([\\$`\"])', rb'\\\1', relative)
+        return match[1] + b":".join(entries) + match[3]
+
+    def relocate_target(match):
+        target = match[2]
+        if target.startswith(prefix):
+            return match[1] + os.path.relpath(target, anchor)
+        return match[0]
+
+    for name in files:
+        shim = directory / name
+        if shim.is_symlink() or not shim.is_file():
+            continue
+        original = shim.read_bytes()
+        if original.startswith(b"#!/bin/sh\n") and b'\nbasedir="$basedir_abs"\n' in original:
+            updated = shim_target.sub(relocate_target, node_path.sub(relocate, original))
+            if updated != original:
+                shim.write_bytes(updated)
+PY
+
 mkdir -p "$out"
 file="ahv-cli-$tag-$platform.tar.zst"
 tmp="$out/.$file.part"

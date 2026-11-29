@@ -2,6 +2,7 @@
 // Only peer interfaces and HTTP are replaced; no real credentials or sockets.
 import assert from 'node:assert/strict'
 import childProcess, { fork, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
@@ -58,7 +59,8 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     return '2.1.100 (Claude Code)'
   }
   syncBuiltinESMExports()
-  const calls = [], aborted = [], abortAfterMs = [], registryCalls = [], versionCalls = [], httpCalls = [], catalogCalls = []
+  const calls = [], aborted = [], abortAfterMs = [], registryCalls = [], versionCalls = [], httpCalls = [], catalogCalls = [], contentCalls = []
+  let contentResult
   let firstFetchAt
   globalThis.fetch = async (url, init = {}) => {
     const requestUrl = String(url)
@@ -74,6 +76,19 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
       return Response.json(['1.107.0'])
     }
     const account = new Headers(init.headers).get('authorization')
+    if (fixture.probeModel && requestUrl.endsWith('/v1internal:streamGenerateContent?alt=sse')) {
+      contentCalls.push({
+        url: requestUrl,
+        method: init.method,
+        headers: Object.fromEntries(new Headers(init.headers)),
+        body: JSON.parse(init.body),
+      })
+      if (fixture.contentStatus) {
+        return Response.json({ error: { message: 'synthetic generation error' } }, { status: fixture.contentStatus })
+      }
+      const response = { response: { candidates: [{ content: { parts: [{ text: 'fixture answer' }] }, finishReason: 'STOP' }] } }
+      return new Response(`data: ${JSON.stringify(response)}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    }
     calls.push(account)
     catalogCalls.push({ url: requestUrl, account })
     startupProbe?.()
@@ -98,7 +113,9 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     if (fixture.behavior === 'network') throw new TypeError('fixture network failure')
     if (fixture.behavior === '401') return Response.json({ error: { message: 'fixture unauthorized' } }, { status: 401 })
     if (fixture.behavior === '403') return Response.json({ error: { message: 'fixture forbidden' } }, { status: 403 })
-    if (fixture.behavior === '502') return Response.json({ error: { message: 'fixture unavailable' } }, { status: 502 })
+    if (['400', '404', '429', '502'].includes(fixture.behavior)) {
+      return Response.json({ error: { message: 'fixture catalog failure' } }, { status: Number(fixture.behavior) })
+    }
     if (fixture.behavior === 'abort') throw new DOMException('fixture cancelled', 'AbortError')
     if (fixture.behavior === 'delayed') {
       await new Promise((resolve, reject) => {
@@ -111,12 +128,38 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     }
     if (codex) return Response.json({ models: [{ slug: 'gpt-new', display_name: 'New GPT' }] })
     if (grok || grokCli) return Response.json({ data: [{ id: providerModels.grok.fresh.id, name: providerModels.grok.fresh.name }] })
-    if (antigravity) return Response.json({ models: { [providerModels.antigravity.fresh.id]: { displayName: providerModels.antigravity.fresh.name } } })
+    if (antigravity) {
+      if (fixture.antigravityDelayMs) await new Promise(resolve => setTimeout(resolve, fixture.antigravityDelayMs))
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(Object.fromEntries(new Headers(init.headers)), {
+        authorization: account,
+        'content-type': 'application/json',
+        'user-agent': 'antigravity/1.104.0 dsh-plugin-subscriptions',
+      })
+      assert.deepEqual(JSON.parse(init.body), { project: account.replace(/^Bearer fake-/, 'fake-project-') })
+      return Response.json(fixture.antigravityCatalog ?? {
+        models: { [providerModels.antigravity.fresh.id]: { displayName: providerModels.antigravity.fresh.name, outputModalities: ['TEXT'] } },
+      })
+    }
     if (copilot) return Response.json({ data: [{ ...providerModels.copilot.fresh, model_picker_enabled: true, supported_endpoints: ['/chat/completions'] }] })
     if (fixture.goodDelayMs) await new Promise(resolve => setTimeout(resolve, fixture.goodDelayMs))
     const accountModel = account === 'Bearer fake-two@fixture.test' ? 'claude-account-two' : 'claude-account-one'
     return Response.json({ data: [...[oldModel, newModel].map(m => ({ id: m.id, display_name: m.name })),
       ...(fixture.fleet ? [{ id: accountModel, display_name: accountModel }] : [])] })
+  }
+  async function probeAntigravity(adapter) {
+    if (!fixture.probeModel) return
+    const id = 'antigravity'
+    const model = await adapter.resolveModel(id, fixture.probeModel)
+    const chunks = []
+    try {
+      for await (const chunk of adapter.stream({ provider: id, model: model.id, messages: [
+        { role: 'user', content: [{ type: 'text', text: 'synthetic prompt' }] },
+      ] })) chunks.push(chunk)
+      contentResult = { resolvedModel: model.id, chunks }
+    } catch (error) {
+      contentResult = { resolvedModel: model.id, code: error.code, status: error.failure?.status }
+    }
   }
   const disposers = [], services = new Map(), adapters = new Map()
   const llm = {
@@ -125,7 +168,12 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
       return Object.assign(() => {}, { replace() {}, dispose() {} })
     },
     listProviders: () => [...adapters].map(([id, adapter]) => adapter.providerInfo(id)),
-    listModels: id => adapters.get(id).listModels(id),
+    async listModels(id) {
+      const adapter = adapters.get(id)
+      const models = await adapter.listModels(id)
+      if (id === 'antigravity' && !services.has('subscriptionsAntigravityCatalog')) await probeAntigravity(adapter)
+      return models
+    },
   }
   services.set('llm', llm)
   services.set('loader', { await: async () => {
@@ -138,7 +186,7 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     for (const dispose of disposers.reverse()) dispose()
     const finish = () => {
       process.exitCode = code
-      const diagnostic = { calls, aborted, abortAfterMs, registryCalls, versionCalls, httpCalls, catalogCalls,
+      const diagnostic = { calls, aborted, abortAfterMs, registryCalls, versionCalls, httpCalls, catalogCalls, contentCalls, contentResult,
         credentialsReads, diskAtRefreshReturn, printedAtRefreshReturn, refreshProvided: services.has('subscriptionsCatalogRefresh'), hourlyRegistered }
       if (typeof process.send === 'function') process.send(diagnostic, () => process.disconnect())
       // The CLI test spawns bin.ts without an IPC channel; it reads the same fields from this file.
@@ -152,6 +200,14 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     llm,
     get: name => services.get(name),
     provide(name, value) {
+      if (name === 'subscriptionsAntigravityCatalog') {
+        services.set(name, async () => {
+          const result = await value()
+          await probeAntigravity(adapters.get('antigravity'))
+          return result
+        })
+        return
+      }
       services.set(name, fixture.checkPersistedAtReturn && name === 'subscriptionsCatalogRefresh' ? async signal => {
         await value(signal)
         diskAtRefreshReturn = JSON.parse(readFileSync(catalogPath, 'utf8')).claude.at
@@ -207,11 +263,14 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
       accessToken: 'fake-codex', refreshToken: 'fake-refresh-codex', expiresAt: Date.now() + 86_400_000, accountId: 'codex-fixture',
     } } } } : {}) }), { mode: 0o600 })
     const seededAt = Date.now() - (fixture.ageMs ?? 7_200_000)
-    const snapshot = { at: seededAt, models: [providerModels[provider].old] }
+    const snapshot = account => ({ at: seededAt, models: [providerModels[provider].old],
+      ...(provider === 'antigravity' ? { antigravityChatCatalogVersion: 1, antigravityChatScope: {
+        route: '', key: createHash('sha256').update(JSON.stringify([account, `fake-project-${account}`, ''])).digest('hex'),
+      } } : {}) })
     const before = fixture.missing ? undefined : JSON.stringify({
-      [provider]: snapshot,
+      [provider]: snapshot(selected),
       ...(fixture.twoProviders ? { codex: { at: seededAt, models: [{ id: 'gpt-old', name: 'Old GPT' }] } } : {}),
-      ...(accounts.length > 1 ? { accounts: { [provider]: Object.fromEntries(accounts.filter(key => key !== selected).map(key => [key, snapshot])) } } : {}),
+      ...(accounts.length > 1 ? { accounts: { [provider]: Object.fromEntries(accounts.filter(key => key !== selected).map(key => [key, snapshot(key)])) } } : {}),
     }, null, 3) + '\n'
     const path = join(store, 'models.json')
     if (before !== undefined) writeFileSync(path, before)
@@ -506,10 +565,30 @@ if (process.env.AHV_MODELS_TEST_WORKER === '1') {
     const r = await listing(t, { legacy: true, ageMs: 120_000 })
     const start = performance.now()
     const command = spawnSync(process.execPath, [join(root, 'scripts/prod/ahv-bot.mjs'), 'models', 'list', '--json'], {
-      env: { PATH: process.env.PATH, HOME: r.home, DSH_HOME: r.dshHome, AHV_FORK: root }, encoding: 'utf8', timeout: 8000,
+      env: {
+        PATH: process.env.PATH, HOME: r.home, DSH_HOME: r.dshHome, AHV_FORK: root, DSH_TELEMETRY_DISABLED: '1',
+        NODE_OPTIONS: '--import=' + pathToFileURL(join(here, 'helpers/block-outbound.mjs')).href,
+      },
+      encoding: 'utf8', timeout: 45_000,
     })
     assert.equal(command.status, 0, command.stderr)
     JSON.parse(command.stdout)
     t.diagnostic(`legacy fresh worker ${r.elapsedMs.toFixed(1)} ms; real CLI ${(performance.now() - start).toFixed(1)} ms: ${command.stdout.trim()}`)
+  })
+
+  test('#1636 Antigravity interactive listing reports an unavailable catalog after a cold network failure', async t => {
+    const r = await listing(t, { provider: 'antigravity', legacy: true, missing: true, behavior: 'network' })
+    assert.deepEqual(r.payload.models, [])
+    assert.equal(r.payload.antigravity_catalog_complete, false)
+    assert.equal(r.after, undefined)
+  })
+
+  test('#1636 Antigravity interactive listing accepts a successful empty chat catalog', async t => {
+    const r = await listing(t, { provider: 'antigravity', legacy: true, missing: true,
+      antigravityCatalog: { models: { specialist: { outputModalities: ['IMAGE'] } } },
+    })
+    assert.deepEqual(r.payload.models, [])
+    assert.equal(r.payload.antigravity_catalog_complete, true)
+    assert.equal(r.stderr, '')
   })
 }
