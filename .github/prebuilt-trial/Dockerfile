@@ -29,4 +29,5 @@ RUN set -eu; \
 
 ENV PATH=/opt/node/bin:/opt/python/cp312-cp312/bin:${PATH}
 ENV SHELL=/bin/bash
-RUN corepack enable
+# The Ubuntu base can ship a default user home. Smoke requires an empty /home.
+RUN corepack enable && rm -rf /home && mkdir -m 0755 /home

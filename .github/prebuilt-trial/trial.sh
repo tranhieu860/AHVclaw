@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
 verify="$here/verify.py"
-mode=${1:?validate, toolchain, build, build-in-container, pack, prepare, or smoke}
+mode=${1:?validate, toolchain, build, build-in-container, verify-install-in-container, pack-in-container, prepare, or smoke}
 python3 "$verify" validate "${TAG:?}" "${SOURCE_SHA:?}" "${SOURCE_TREE:?}"
 if [[ $mode == validate ]]; then exit 0; fi
 
@@ -12,21 +12,26 @@ case "${PLATFORM:?}" in
   linux-arm64) arch=ARM64 machine=aarch64 node_arch=arm64 glibc=2.39 base=ubuntu:24.04 ;;
   *) exit 64 ;;
 esac
-work="${RUNNER_TEMP:?}/prebuilt-$PLATFORM-trial"
-if [[ $mode == build-in-container ]]; then work=/trial; fi
-out="$work/out"
+case "$mode" in
+  build-in-container|verify-install-in-container|pack-in-container) work=/trial; out=/out ;;
+  *) work="${RUNNER_TEMP:?}/prebuilt-$PLATFORM-trial"; out="$work/out" ;;
+esac
+checkout=/checkout/source
 src="$work/install/src"
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1
 node_version=v${NODE_VERSION:?}
 image="ahv-prebuilt-trial:$PLATFORM"
 
 container=(
   --rm --pull=never --cap-drop=ALL --security-opt=no-new-privileges
   --user "$(id -u):$(id -g)" --workdir /tmp
-  --mount "type=bind,src=$here,dst=/checks,readonly"
+  --mount "type=bind,src=$here,dst=/checks,readonly,bind-recursive=disabled"
 )
 
+readonly_root=(--read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777)
+
 offline() {
-  docker run "${container[@]}" --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 \
+  docker run "${container[@]}" --network none "${readonly_root[@]}" \
     --mount "type=bind,src=$out,dst=/out,readonly" \
     --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly" \
     --mount "type=bind,src=$work/smoke,dst=/verify" \
@@ -37,16 +42,32 @@ offline() {
     /bin/bash /checks/smoke.sh "$1"
 }
 
-pack() {
+private_git() {
+  local repo=$1 path
+  [[ "$(realpath -e "$repo/.git/objects/info")" == "$repo/.git/objects/info" ]] || return 1
+  for path in commondir objects/info/alternates objects/info/http-alternates; do
+    [[ ! -e "$repo/.git/$path" && ! -L "$repo/.git/$path" ]] || return 1
+  done
+}
+
+verify_install() {
+  export GIT_ALLOW_PROTOCOL= GIT_NO_LAZY_FETCH=1
+  [[ "$(realpath -e "$src")" == "$src" ]]
+  private_git "$src"
   python3 "$verify" source "$src" clone
-  python3 "$verify" verify-tree "$src" "$work/tracked.json"
-  python3 "$verify" packager "$src"
+  python3 "$verify" verify-tree "$src" /tracked.json
+  python3 "$verify" packager "$checkout"
+  cmp "$checkout/pnpm-lock.yaml" "$src/node_modules/.pnpm/lock.yaml"
+  git -C "$src" rev-parse --verify "refs/tags/$TAG^{tag}" >/dev/null
   if [[ "$(git -C "$src" rev-parse "refs/tags/$TAG^{commit}")" != "$SOURCE_SHA" ]]; then
     echo 'installer clone tag mismatch' >&2
     return 1
   fi
+}
+
+pack() {
   AHV_BUILD_GLIBC="$glibc" AHV_PREBUILT_REQUIRE_GLIBC="$glibc" \
-    bash "$src/scripts/prod/build-prebuilt.sh" "$TAG" "$out" "$src"
+    bash "$checkout/scripts/prod/build-prebuilt.sh" "$TAG" "$out" "$src"
   mv -- "$out/$TAG.json" "$out/$TAG-$PLATFORM.json"
   rm -- "$out/manifest.json"
   python3 "$verify" package "$out" "$PLATFORM"
@@ -60,22 +81,48 @@ case "$mode" in
     ;;
   build)
     df -Pk "$RUNNER_TEMP"
+    test "$(id -u)" != 0
+    source=$(realpath -e "${GITHUB_WORKSPACE:?}/source")
+    work="$(realpath -e "$RUNNER_TEMP")/prebuilt-$PLATFORM-trial"
+    out="$work/out"
+    case "$work/" in "$source/"*|"$here/"*) exit 1 ;; esac
+    case "$source/" in "$work/"*) exit 1 ;; esac
+    case "$here/" in "$work/"*) exit 1 ;; esac
     mkdir "$work"
-    mkdir "$out" "$work/build-home" "$work/smoke"
+    mkdir "$out" "$work/installer" "$work/smoke"
+    python3 "$verify" source "$source" checkout
+    python3 "$verify" packager "$source"
+    python3 "$verify" record-tree "$source" "$work/tracked.json"
+    sha256sum "$work/tracked.json" > "$work/tracked.sha256"
+    cat "$work/tracked.sha256"
+
     # Exercise the same offline container before the connected installer runs.
-    touch "$work/tracked.json"
     offline isolation
-    docker run "${container[@]}" \
-      --mount "type=bind,src=${GITHUB_WORKSPACE:?}/source,dst=/checkout/source" \
-      --mount "type=bind,src=$work,dst=/trial" \
-      --env TAG --env PLATFORM --env SOURCE_SHA --env SOURCE_TREE --env NODE_VERSION \
-      --env RUNNER_ARCH --env RUNNER_TEMP=/trial --env DSH_TELEMETRY_DISABLED=1 \
+    build_inputs=(
+      --mount "type=bind,src=$source,dst=$checkout,readonly,bind-recursive=disabled"
+      --mount "type=bind,src=$work/tracked.json,dst=/tracked.json,readonly"
+      --env TAG --env PLATFORM --env SOURCE_SHA --env SOURCE_TREE --env NODE_VERSION
+      --env RUNNER_ARCH --env DSH_TELEMETRY_DISABLED=1
+    )
+    installer_mount="type=bind,src=$work/installer,dst=/trial,bind-recursive=disabled"
+    docker run "${container[@]}" "${readonly_root[@]}" "${build_inputs[@]}" \
+      --mount "$installer_mount" \
       --entrypoint /bin/bash "$image" /checks/trial.sh build-in-container
+    # Validate installer-controlled Git metadata before exposing the output directory.
+    docker run "${container[@]}" "${readonly_root[@]}" "${build_inputs[@]}" --network none \
+      --mount "$installer_mount,readonly" \
+      --entrypoint /bin/bash "$image" /checks/trial.sh verify-install-in-container
+    docker run "${container[@]}" "${readonly_root[@]}" "${build_inputs[@]}" --network none \
+      --mount "$installer_mount" \
+      --mount "type=bind,src=$out,dst=/out,bind-recursive=disabled" \
+      --entrypoint /bin/bash "$image" /checks/trial.sh pack-in-container
+    sha256sum -c "$work/tracked.sha256"
+    python3 "$verify" source "$source" checkout
+    python3 "$verify" verify-tree "$source" "$work/tracked.json"
+    python3 "$verify" package "$out" "$PLATFORM"
     ;;
   build-in-container)
-    checkout=/checkout/source
-    python3 "$verify" source "$checkout" checkout
-    python3 "$verify" packager "$checkout"
+    python3 "$verify" build-scope
     test "${RUNNER_ARCH:?}" = "$arch"
     test "$(uname -sm)" = "Linux $machine"
     test "$(getconf GNU_LIBC_VERSION)" = "glibc $glibc"
@@ -89,25 +136,30 @@ case "$mode" in
     python3 --version
     gcc -dumpfullversion
 
-    python3 "$verify" record-tree "$checkout" "$work/tracked.json"
-    git -C "$checkout" -c user.name='GitHub Actions' -c user.email='actions@github.com' \
-      tag --annotate --no-sign "$TAG" "$SOURCE_SHA" -m 'Linux prebuilt trial'
-    git -C "$checkout" -c core.abbrev=10 describe --tags --always --dirty > "$work/checkout-stamp"
-    git -C "$checkout" -c core.abbrev=10 rev-parse --short HEAD >> "$work/checkout-stamp"
-    printf '%s\n' "$TAG" "${SOURCE_SHA:0:10}" | cmp - "$work/checkout-stamp"
+    mkdir "$work/build-home" "$work/tmp"
     export HOME="$work/build-home" DSH_HOME="$work/build-home/.dsh"
-    export COREPACK_HOME="$work/corepack"
-    (cd "$checkout" && test "$(pnpm --version)" = 11.28.5)
+    export COREPACK_HOME="$work/corepack" TMPDIR="$work/tmp"
+    installer_repo="$work/installer-source"
+    git clone --no-local --no-tags --depth 1 "file://$checkout" "$installer_repo"
+    private_git "$installer_repo"
+    python3 "$verify" source "$installer_repo" checkout
+    git -C "$installer_repo" -c user.name='GitHub Actions' -c user.email='actions@github.com' \
+      tag --annotate --no-sign "$TAG" "$SOURCE_SHA" -m 'Linux prebuilt trial'
+    git -C "$installer_repo" -c core.abbrev=10 describe --tags --always --dirty > "$work/checkout-stamp"
+    git -C "$installer_repo" -c core.abbrev=10 rev-parse --short HEAD >> "$work/checkout-stamp"
+    printf '%s\n' "$TAG" "${SOURCE_SHA:0:10}" | cmp - "$work/checkout-stamp"
+    cd "$installer_repo"
+    test "$(pnpm --version)" = 11.28.5
     AHV_HOME="$work/install" AHV_BIN="$work/install/bin-link" \
-      AHV_REPO_URL="file://$checkout" AHV_BRANCH="$TAG" AHV_CLI_VERSION="$TAG" NO_COLOR=1 \
+      AHV_REPO_URL="file://$installer_repo" AHV_BRANCH="$TAG" AHV_CLI_VERSION="$TAG" NO_COLOR=1 \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.abbrev GIT_CONFIG_VALUE_0=10 \
       PNPM_CONFIG_FROZEN_LOCKFILE=true PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 PNPM_CONFIG_PACKAGE_IMPORT_METHOD=copy \
       bash "$checkout/scripts/prod/install.sh"
-    cmp "$work/checkout-stamp" "$src/AHV_VERSION"
-    cmp "$checkout/pnpm-lock.yaml" "$src/node_modules/.pnpm/lock.yaml"
-    pack
     ;;
-  pack)
+  verify-install-in-container)
+    verify_install
+    ;;
+  pack-in-container)
     pack
     ;;
   smoke|prepare)

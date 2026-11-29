@@ -2,8 +2,10 @@
 """Verify inputs, archive metadata, and evidence for the pinned Linux trials."""
 import argparse
 from collections import Counter
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -60,6 +62,25 @@ def require(condition, message):
 
 def approved(tag, commit, tree):
     require((tag, commit, tree) == (TAG, SOURCE_SHA, SOURCE_TREE), "unapproved Linux trial inputs")
+
+
+def verify_build_scope():
+    readonly = ("/", "/checkout/source", "/checkout/source/.git", "/checks", "/tracked.json")
+    for path in readonly:
+        require(os.statvfs(path).f_flag & os.ST_RDONLY, f"{path} must be read-only")
+    for path in ("/checkout/source/pnpm-lock.yaml", "/checkout/source/.git/HEAD",
+                 "/checks/verify.py", "/tracked.json"):
+        try:
+            fd = os.open(path, os.O_WRONLY)
+        except OSError as error:
+            require(error.errno == errno.EROFS, f"expected EROFS for {path}: {error}")
+        else:
+            os.close(fd)
+            raise ValueError(f"write open succeeded for {path}")
+    for path in ("/trial", "/tmp"):
+        require(os.access(path, os.W_OK), f"{path} must be writable")
+    require(not os.path.lexists("/out"), "installer must not see the output mount")
+    print("kernel denied write opens on checkout, Git HEAD, verifier and tracked manifest (EROFS)")
 
 
 def git(source, *args):
@@ -167,6 +188,8 @@ def package_names(platform):
 
 def verify_package(directory, platform):
     archive, manifest = package_names(platform)
+    for name in (archive, manifest):
+        require(stat.S_ISREG((directory / name).lstat().st_mode), f"expected a regular artifact: {name}")
     manifest_bytes = (directory / manifest).read_bytes()
     data = json.loads(manifest_bytes)
     require(data["version"] == TAG and data["core"] == CORE, "wrong version or core")
@@ -239,6 +262,7 @@ def main():
     validate = modes.add_parser("validate")
     for name in ("tag", "commit", "tree"):
         validate.add_argument(name)
+    modes.add_parser("build-scope")
     source = modes.add_parser("source")
     source.add_argument("checkout", type=Path)
     source.add_argument("phase", choices=("checkout", "clone"))
@@ -265,6 +289,8 @@ def main():
     args = parser.parse_args()
     if args.mode == "validate":
         approved(args.tag, args.commit, args.tree)
+    elif args.mode == "build-scope":
+        verify_build_scope()
     elif args.mode == "source":
         verify_source(args.checkout.resolve(), args.phase)
     elif args.mode == "stamp":
