@@ -55,7 +55,9 @@ export interface Config {
   readonly systemSuffix: string
 }
 
-export const Config: z<Config> = z.object({
+type ConfigInput = Omit<Config, 'titleWaitMs'> & Partial<Pick<Config, 'titleWaitMs'>>
+
+export const Config: z<ConfigInput, Config> = z.object({
   prompt: z.string().required(),
   cwd: z.string().required(),
   sessionId: z.string(),
