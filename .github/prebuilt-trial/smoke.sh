@@ -63,6 +63,20 @@ capture version timeout --kill-after=10s 30 bash -ec '
 # The shipped relocation case expects mode 751 after default GNU tar extraction.
 probe relocation 150 bash -ec '
   umask 022
+  # manylinux GNU tar lacks --zstd, so adapt the pinned test extraction here.
+  tar() {
+    if [[ ${1-} == --zstd && ${2-} == -xf ]]; then
+      local archive=$3
+      shift 3
+      (
+        set -o pipefail
+        zstd -dc -- "$archive" | command tar -xf - "$@"
+      )
+    else
+      command tar "$@"
+    fi
+  }
+  export -f tar
   bash "$1"
   echo "relocation shim mode 0751 and relative paths verified"
 ' bash "$src/scripts/prod/tests/test-build-prebuilt-relocation.sh"
