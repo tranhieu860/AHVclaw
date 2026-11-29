@@ -45,6 +45,14 @@ function loadEnvFile(path) {
 }
 loadEnvFile(AHV_ENV_FILE)
 
+// A qualified Antigravity AHV_MODEL applies to both headless model discovery and runs.
+const ANTIGRAVITY_PREFIX = 'antigravity/'
+const antigravityEnvModel = process.env.AHV_MODEL?.startsWith(ANTIGRAVITY_PREFIX)
+  ? process.env.AHV_MODEL.slice(ANTIGRAVITY_PREFIX.length) : undefined
+const headlessModelEnv = antigravityEnvModel
+  ? { AHV_DEFAULT_PROVIDER: 'antigravity', AHV_DEFAULT_MODEL: antigravityEnvModel, AHV_DEFAULT_REASONING: '' }
+  : {}
+
 function printJson(obj, exitCode = 0) {
   // stdout.write async khi output > 64KB pipe buffer + process.exit()
   // interrupt → truncate. Callback + brief tick đảm bảo flushed trước exit.
@@ -1958,9 +1966,10 @@ async function loginLogout(provider) {
 // router, dsh-plugin-subscriptions sau khi user OAuth, và bất cứ adapter
 // nào khác). Spawn dsh với patch bot-list-models: plugin mount, dump JSON
 // catalog rồi exit. Fallback về static parser nếu spawn fail.
-function spawnListModels() {
+function spawnListModels(cacheOnly = false) {
   return new Promise((resolve) => {
-    const patch = join(FORK, 'packages/bundle/ahv/cordis.patch.list-models.yml')
+    // The cache probe mounts the same overlay and profile without running discovery.
+    const patch = join(FORK, 'packages/bundle/ahv', cacheOnly ? 'cordis.patch.cached-models.yml' : 'cordis.patch.list-models.yml')
     const ahvPatch = join(FORK, 'packages/bundle/ahv/cordis.patch.yml')
     const args = [
       '--import', 'tsx/esm',
@@ -1969,7 +1978,8 @@ function spawnListModels() {
       '--patch', ahvPatch,
       '--patch', patch,
     ]
-    const env = { ...process.env, NO_COLOR: '1', AHV_MODELS_LIST_ONESHOT: '1' }
+    const env = { ...process.env, ...headlessModelEnv, NO_COLOR: '1', AHV_MODELS_LIST_ONESHOT: '1',
+      AHV_MODELS_CACHE_ONLY: cacheOnly ? '1' : '0' }
     const proc = spawn(process.execPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       env,
@@ -1979,18 +1989,29 @@ function spawnListModels() {
     proc.stdout.on('data', b => stdout += b.toString('utf8'))
     proc.stderr.on('data', b => stderr += b.toString('utf8'))
     proc.on('close', (code) => {
+      clearTimeout(timer)
       // A successful listing still reports provider problems (rejected token) on stderr.
       // Callers (bot.py) merge our stderr into stdout before json.loads, so nothing may be
       // written to stderr on exit 0; the filtered notices travel as `warnings` in the JSON.
       resolve({ code, stdout, stderr, warnings: code === 0 ? filterChildWarnings(stderr) : [] })
     })
-    proc.on('error', (err) => resolve({ code: -1, stdout, stderr: err.message, warnings: [] }))
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      resolve({ code: -1, stdout, stderr: err.message, warnings: [] })
+    })
     // Cold dsh + plugin fetch subscription models qua network có thể vượt
     // 60s (Codex Plus/Claude Pro/Grok Premium mỗi lần fetch model list mất
     // 5-20s + boot dsh tree ~20s). Bump 120s để tránh timeout kill khi bot
     // gọi từ user Telegram lần đầu sau restart.
-    setTimeout(() => { try { proc.kill('SIGKILL') } catch {} }, 120000)
+    const timer = setTimeout(() => { try { proc.kill('SIGKILL') } catch {} }, 120000)
   })
+}
+
+function listModelsPayload(result) {
+  if (result.code !== 0) return undefined
+  const line = result.stdout.trim().split('\n').findLast(line => line.trim().startsWith('{'))
+  if (line === undefined) return undefined
+  try { return JSON.parse(line) } catch { return undefined }
 }
 
 const MAX_WARNINGS = 5
@@ -2105,6 +2126,7 @@ function readSubscriptionsModelsCache() {
       claude: 'Claude (Subscription)',
     }
     for (const [provider, entry] of Object.entries(data)) {
+      if (provider === 'antigravity') continue // Only the mounted adapter can prove scope.
       if (!entry || typeof entry !== 'object' || !Array.isArray(entry.models)) continue
       const provName = PROVIDER_NAMES[provider] ?? provider
       providers.push({ id: provider, name: provName })
@@ -2209,17 +2231,14 @@ async function fetchRouterModels() {
   }
 }
 
-async function modelsList() {
+async function collectModels() {
   // Primary: spawn dsh với list-models patch, đọc catalog từ ctx.llm.
   // Bao gồm mọi LLM plugin đang mount (subscriptions ChatGPT/Claude/Grok
   // sau OAuth, llm-pi-ai router, etc). Đây là source of truth.
   const result = await spawnListModels()
-  if (result.code === 0 && result.stdout.trim()) {
+  const payload = listModelsPayload(result)
+  if (payload) {
     try {
-      const lines = result.stdout.trim().split('\n')
-      const jsonLine = [...lines].reverse().find(l => l.trim().startsWith('{'))
-      if (!jsonLine) throw new Error('no JSON line in dsh stdout')
-      const payload = JSON.parse(jsonLine)
       const staticModels = readStaticAhvModels()
       const staticById = new Map(staticModels.map(m => [m.id, m]))
       // Merge static metadata (contextWindow, maxTokens) vào catalog live.
@@ -2248,8 +2267,9 @@ async function modelsList() {
           providers.push({ id, name: merged.find(m => m.provider === id)?.provider_name ?? id })
         }
       }
-      return printJson({
-        default: DEFAULT_MODEL,
+      return {
+        ...modelDefaultFields(merged, payload.antigravity_catalog_complete, payload.antigravity_default_model),
+        ...(payload.antigravity_catalog_complete === undefined ? {} : { antigravity_catalog_complete: payload.antigravity_catalog_complete }),
         provider_count: providers.length,
         providers,
         count: merged.length,
@@ -2257,7 +2277,7 @@ async function modelsList() {
         ...(restored.length > 0 ? { restored_from_cache: restored } : {}),
         ...(result.warnings?.length > 0 ? { warnings: result.warnings } : {}),
         models: merged,
-      }, 0)
+      }
     } catch (e) {
       // JSON parse fail — fall through to static fallback
     }
@@ -2267,8 +2287,21 @@ async function modelsList() {
   // catalog + merge với static AHV. Bot không thấy 'empty' khi cold spawn.
   const staticModels = readStaticAhvModels()
   const sub = readSubscriptionsModelsCache()
+  const probe = listModelsPayload(await spawnListModels(true))
+  const scoped = probe?.antigravity_cache_only === true && Array.isArray(probe.models) && Array.isArray(probe.providers)
+    ? probe : undefined
+  if (scoped?.models.length > 0) {
+    sub.models.push(...scoped.models)
+    sub.providers.push(...scoped.providers)
+  }
+  const unknown = scoped === undefined && readSubscriptionsAuth().antigravity !== undefined
+  const complete = unknown ? false : scoped?.antigravity_catalog_complete
+  const selected = scoped?.antigravity_default_model
+  const completeField = complete === undefined ? {} : { antigravity_catalog_complete: complete }
+  const selection = models => unknown && !process.env.AHV_MODEL && !process.env.AHV_DEFAULT_MODEL
+    ? { default: null }
+    : modelDefaultFields(models, complete, selected)
   if (sub.models.length > 0) {
-    const staticById = new Map(staticModels.map(m => [m.id, m]))
     const combined = [
       ...sub.models.map(m => ({
         id: m.model_id,
@@ -2289,19 +2322,21 @@ async function modelsList() {
         pinned: true,
       })),
     ]
-    return printJson({
-      default: DEFAULT_MODEL,
+    return {
+      ...selection(combined),
+      ...completeField,
       provider_count: sub.providers.length + 1,
       providers: [...sub.providers, { id: 'ahv-router', name: 'AHV Router' }],
       count: combined.length,
       source: 'cache-fallback',
       fallback_reason: result.stderr.slice(0, 200) || `exit ${result.code}`,
       models: combined,
-    }, 0)
+    }
   }
   // Cache cũng trống → static only
-  printJson({
-    default: DEFAULT_MODEL,
+  return {
+    ...selection([]),
+    ...completeField,
     provider_count: 1,
     providers: [{ id: 'ahv-router', name: 'AHV Router' }],
     count: staticModels.length,
@@ -2316,38 +2351,52 @@ async function modelsList() {
       max_tokens: m.maxTokens ?? null,
       pinned: true,
     })),
-  }, 0)
+  }
+}
+
+function modelDefaultFields(models, complete, selected) {
+  const model = selected ?? antigravityEnvModel
+    ?? (process.env.AHV_DEFAULT_PROVIDER === 'antigravity' ? process.env.AHV_DEFAULT_MODEL : undefined)
+  if (!model) return { default: DEFAULT_MODEL }
+  const id = ANTIGRAVITY_PREFIX + model
+  if (models.some(row => row.provider === 'antigravity' && row.id === model)) return { default: id }
+  const status = complete === true ? 'unavailable' : 'unknown'
+  return { default: null, default_selection: { id, status } }
+}
+
+async function modelsList() {
+  printJson(await collectModels(), 0)
 }
 
 async function modelsShow(modelId) {
   if (!modelId) errJson('internal_error', 'models show: cần truyền MODEL_ID', true, 0, 2)
-  const result = await spawnListModels()
-  let harness = null
-  if (result.code === 0 && result.stdout.trim()) {
-    try {
-      const lines = result.stdout.trim().split('\n')
-      const jsonLine = [...lines].reverse().find(l => l.trim().startsWith('{'))
-      if (jsonLine) {
-        const payload = JSON.parse(jsonLine)
-        harness = payload.models.find(m => m.model_id === modelId)
-      }
-    } catch { /* fall through */ }
-  }
-  const staticModels = readStaticAhvModels()
-  const s = staticModels.find(m => m.id === modelId)
-  if (!harness && !s) {
-    errJson('internal_error', `model not found: ${modelId}`, true, 0, 1)
+  const catalog = await collectModels()
+  const qualified = modelId.startsWith(ANTIGRAVITY_PREFIX)
+  const id = qualified ? modelId.slice(ANTIGRAVITY_PREFIX.length) : modelId
+  const antigravityId = ANTIGRAVITY_PREFIX + id
+  const antigravity = qualified || catalog.default === antigravityId || catalog.default_selection?.id === antigravityId
+  const model = catalog.models.find(row => row.id === id && (!antigravity || row.provider === 'antigravity'))
+  const staticModel = !antigravity && !model ? readStaticAhvModels().find(row => row.id === id) : undefined
+  if (!model && !staticModel) {
+    if ((antigravity && catalog.antigravity_catalog_complete === undefined) ||
+        (catalog.antigravity_catalog_complete === false && (antigravity || !id.includes('/')))) {
+      errJson('model_unavailable', `Antigravity model catalog is incomplete for "${id}". Try again.`, false, 15, 2)
+    }
+    if (antigravity) {
+      errJson('model_unavailable', `Antigravity model "${id}" is unavailable. See ahv models list and choose a model with --model.`)
+    }
+    errJson('internal_error', `model not found: ${modelId}`)
   }
   printJson({
-    id: modelId,
-    name: harness?.model_name ?? s?.name ?? modelId,
-    provider: harness?.provider ?? 'ahv-router',
-    provider_name: harness?.provider_name ?? 'AHV Router',
-    context_window: harness?.context_window ?? s?.contextWindow ?? null,
-    max_tokens: harness?.max_tokens ?? s?.maxTokens ?? null,
-    pinned: Boolean(s),
-    mounted_in_harness: Boolean(harness),
-    ...(result.warnings?.length > 0 ? { warnings: result.warnings } : {}),
+    id,
+    name: model?.name ?? staticModel?.name ?? id,
+    provider: model?.provider ?? 'ahv-router',
+    provider_name: model?.provider_name ?? 'AHV Router',
+    context_window: model?.context_window ?? staticModel?.contextWindow ?? null,
+    max_tokens: model?.max_tokens ?? staticModel?.maxTokens ?? null,
+    pinned: model?.pinned ?? Boolean(staticModel),
+    mounted_in_harness: catalog.source === 'harness' && model !== undefined && model.stale !== true,
+    ...(catalog.warnings?.length > 0 ? { warnings: catalog.warnings } : {}),
   }, 0)
 }
 
@@ -2436,7 +2485,7 @@ function runBot(rawArgv) {
   }
   let argv, env
   try {
-    ({ argv, env } = prepareBotEnv(rawArgv, { ...process.env, NO_COLOR: '1' }))
+    ({ argv, env } = prepareBotEnv(rawArgv, { ...process.env, ...headlessModelEnv, NO_COLOR: '1' }))
   } catch (e) {
     errJson('system_file_invalid', e.message, true, 0, 2)
   }
