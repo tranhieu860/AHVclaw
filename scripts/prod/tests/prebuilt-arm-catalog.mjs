@@ -19,6 +19,7 @@ assert.ok(allowed.includes(modelId))
 const good = 'antigravity/' + modelId
 const bad = 'antigravity/' + excluded[0]
 const offline = fileURLToPath(new URL('./prebuilt-arm-catalog-fetch.mjs', import.meta.url))
+const loadMetadata = { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' }
 
 function exercise(accounts, check) {
   const home = mkdtempSync(join(process.env.HOME, 'catalog-'))
@@ -68,16 +69,21 @@ function exercise(accounts, check) {
       const calls = readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
       for (const request of calls) {
         assert.ok(['content', 'catalog', 'load'].includes(request.kind), JSON.stringify(request))
-        assert.ok(accounts.includes(request.account))
-        assert.equal(request.project, 'fixture-' + request.account)
-        assert.equal(request.method, 'POST')
-        assert.equal(request.type, 'application/json')
-        assert.equal(request.ua, 'antigravity/1.104.0 dsh-plugin-subscriptions')
+        assert.ok(accounts.includes(request.account), 'fixture request account')
+        assert.equal(request.method, 'POST', 'fixture request method')
+        assert.equal(request.type, 'application/json', 'fixture request content type')
+        assert.equal(request.ua, 'antigravity/1.104.0 dsh-plugin-subscriptions', 'fixture request UA')
+        if (request.kind === 'load') {
+          assert.equal(request.project, undefined, 'loadCodeAssist must omit project')
+          assert.deepEqual(request.metadata, loadMetadata, 'loadCodeAssist metadata')
+        } else {
+          assert.equal(request.project, 'fixture-' + request.account, request.kind + ' project')
+        }
         if (request.kind === 'content') {
-          assert.equal(request.query, '?alt=sse')
-          assert.equal(request.accept, 'text/event-stream')
-          assert.equal(request.agent, 'antigravity')
-          assert.equal(request.requestType, 'agent')
+          assert.equal(request.query, '?alt=sse', 'content query')
+          assert.equal(request.accept, 'text/event-stream', 'content accept')
+          assert.equal(request.agent, 'antigravity', 'content userAgent')
+          assert.equal(request.requestType, 'agent', 'content requestType')
         }
       }
       const content = calls.filter(request => request.kind === 'content')
@@ -86,6 +92,7 @@ function exercise(accounts, check) {
         command: args.slice(0, args[0] === 'models' ? 3 : 1),
         session: args.includes('--resume') ? 'resume' : args.includes('--session-id') ? 'open' : undefined,
         exit: proc.status, cacheMode: cache ? '0600' : null, content: content.length,
+        loads: calls.filter(request => request.kind === 'load').length,
         row: event?.type, model: event?.model, code: event?.code, terminal: event?.terminal,
       }))
       return { rows, calls, content }
@@ -106,23 +113,24 @@ function verifyAnswer({ rows, content }, id, resumed) {
   const meta = rows.find(row => row.type === 'session_meta')
   assert.equal(meta?.model, modelId, 'session_meta.model')
   if (id !== undefined) {
-    assert.equal(meta.session_id, id)
-    assert.equal(meta.resumed, resumed)
+    assert.equal(meta.session_id, id, 'session_meta.session_id')
+    assert.equal(meta.resumed, resumed, 'session_meta.resumed')
   }
   const turns = content.filter(request => !request.title)
   assert.equal(turns.length, 1, 'fixture content turns')
   assert.ok(content.length - turns.length <= 1, 'fixture content title requests')
-  assert.equal(turns[0].account, 'one')
-  assert.equal(turns[0].model, modelId)
+  for (const request of content) {
+    const role = request.title ? 'title' : 'main'
+    assert.equal(request.account, 'one', 'fixture content ' + role + ' account')
+    assert.equal(request.model, modelId, 'fixture content ' + role + ' model')
+  }
 }
 
 function verifyRejected({ rows, content }, retryable = false) {
-  assert.ok(rows.some(row => row.type === 'error'))
-  if (retryable) {
-    assert.equal(rows[0]?.type, 'error', 'expected first error row')
-    assert.equal(rows[0].code, 'model_unavailable', 'expected model_unavailable')
-    assert.equal(rows[0].terminal, false, 'expected retryable error')
-  }
+  const error = retryable ? rows[0] : rows.find(row => row.type === 'error')
+  assert.equal(error?.type, 'error', retryable ? 'expected first error row' : 'expected error row')
+  assert.equal(error.code, 'model_unavailable', 'expected model_unavailable')
+  assert.equal(error.terminal, !retryable, retryable ? 'expected retryable error' : 'expected terminal error')
   assert.ok(rows.every(row => row.type !== 'session_meta'), 'rejection emitted session_meta')
   assert.equal(content.length, 0, 'unexpected content requests')
 }
@@ -140,7 +148,7 @@ if (mode === 'catalog') {
     assert.equal(show.rows[0].id, modelId)
     assert.equal(show.content.length, 0, 'show sent content requests')
     verifyAnswer(run(good))
-    assert.equal(call(['models', 'show', bad, '--json'], 1).content.length, 0, 'rejected show sent content requests')
+    verifyRejected(call(['models', 'show', bad, '--json'], 1))
     verifyRejected(run(bad, [], 1))
   })
   console.log('5/5 fixture operations passed')

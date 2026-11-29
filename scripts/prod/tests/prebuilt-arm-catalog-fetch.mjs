@@ -47,7 +47,7 @@ globalThis.fetch = async (input, init = {}) => {
       : Response.json(value)
   }
   if (kind === 'load') {
-    record(request)
+    record({ ...request, metadata: body?.metadata })
     return Response.json({})
   }
   const title = body?.request?.systemInstruction?.parts?.some(
