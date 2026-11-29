@@ -24,6 +24,7 @@ import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -48,6 +49,8 @@ export interface Config {
   readonly output: 'jsonl' | 'text'
   readonly noColor: boolean
   readonly noBanner: boolean
+  /** Maximum time in milliseconds to join automatic title work after the main turn completes. */
+  readonly titleWaitMs: number
   /** Caller instructions from `ahv run --system-file`, appended to the system prompt verbatim; `''` adds nothing. */
   readonly systemSuffix: string
 }
@@ -61,6 +64,7 @@ export const Config: z<Config> = z.object({
   output: z.union([z.const('jsonl' as const), z.const('text' as const)]).default('jsonl'),
   noColor: z.boolean().default(true),
   noBanner: z.boolean().default(true),
+  titleWaitMs: z.number().step(1).min(1).max(60_000).default(5_000),
   systemSuffix: z.string().default(''),
 })
 
@@ -502,6 +506,19 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       io.exit(1)
       return
     }
+    const titleWork = turnState.lastTurnEndReason?.kind === 'completed'
+      ? ctx.get('sessionTitle')?.getAutomaticSettlement(agent.session)
+      : undefined
+    if (titleWork !== undefined) {
+      const elapsed = Promise.withResolvers<void>()
+      const timer = setTimeout(elapsed.resolve, config.titleWaitMs)
+      try {
+        await Promise.race([Promise.allSettled([titleWork]), elapsed.promise])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    // The persistence handle drains title events when shutdown closes it.
     io.exit(0)
   } finally {
     disposeStream?.()

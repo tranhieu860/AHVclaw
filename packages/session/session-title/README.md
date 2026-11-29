@@ -62,6 +62,8 @@ One optional asynchronous provider may be registered through `ctx.sessionTitle.r
 
 ### Failures and recovery
 
+One-shot runners can use `getAutomaticSettlement(session)` to wait for that session's scheduled provider work before teardown. The caller owns the wait limit.
+
 Automatic failures warn and retain the latest title; explicit `refresh()` rejects on provider error or caller cancellation, and cancellation does not roll back an already accepted fallback event. Automatic work never delays the main agent response, its late completion appends a standalone log-only event without opening a turn, and a stale completion cannot append. Forks inherit title events in their seed unchanged.
 
 -----

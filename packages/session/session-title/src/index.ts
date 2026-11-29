@@ -191,6 +191,7 @@ interface SessionTitleWorkState {
   revision: number
   fallback?: Promise<SessionTitleSnapshot | undefined>
   pending?: PendingAutomaticWork
+  automatic?: Promise<void>
   active?: ActiveProviderWork
 }
 
@@ -394,6 +395,15 @@ export class SessionTitleService extends Service {
   }
 
   /**
+   * Observe the automatic provider work already scheduled for one session.
+   * @param session - exact live session whose title work the caller needs to join.
+   * @returns settlement of the scheduled work, or `undefined` when there is none.
+   */
+  getAutomaticSettlement(session: Session): Promise<void> | undefined {
+    return this.work.get(session)?.automatic
+  }
+
+  /**
    * Accept an explicit user title. Appends a `session/title` event with the
    * `user` source, which pins the title: in-flight automatic generation is
    * superseded and later user messages schedule none (an explicit
@@ -519,7 +529,7 @@ export class SessionTitleService extends Service {
         state.pending = { registration, revision, throughSeq: event.seq }
       }
     }
-    this.defer(async () => {
+    void this.defer(async () => {
       try {
         await this.ensureFallback(session)
       } catch (error: unknown) {
@@ -565,7 +575,7 @@ export class SessionTitleService extends Service {
     route: SessionTitleModelIdentity,
   ): void {
     delete state.pending
-    this.defer(async () => {
+    const run = this.defer(async () => {
       if (this.registration !== pending.registration
         || pending.registration.closing
         || this.work.get(session) !== state
@@ -578,6 +588,11 @@ export class SessionTitleService extends Service {
         this.ctx.logger.warn(`session "${session.id}": automatic title generation failed: ${String(error)}`)
       }
     })
+    state.automatic = run
+    const release = (): void => {
+      if (state.automatic === run) delete state.automatic
+    }
+    void run.then(release, release)
   }
 
   /** Start one tracked provider call after publishing its active revision. */
@@ -734,12 +749,12 @@ export class SessionTitleService extends Service {
   }
 
   /** Queue detached service work and retain it through service disposal. */
-  private defer(task: () => Promise<void>): void {
+  private defer(task: () => Promise<void>): Promise<void> {
     const run = Promise.resolve().then(async () => {
       if (!this.serviceActive()) return
       await task()
     })
-    void this.track(run)
+    return this.track(run)
   }
 
   /** Retain one promise until settlement for service and optional provider teardown. */

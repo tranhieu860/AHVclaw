@@ -409,17 +409,14 @@ describe('SessionTitleService Provider lifecycle', () => {
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SessionTitleService, CONFIG)
     const firstResult = deferred<SessionTitleProviderResult>()
+    const secondResult = deferred<SessionTitleProviderResult>()
     const requests: SessionTitleProviderRequest[] = []
     const provider: SessionTitleProvider = {
       id: SessionTitleProviderId('all-model'),
       automatic: 'all-prompts',
       generate(request) {
         requests.push(request)
-        if (requests.length === 1) return firstResult.promise
-        return Promise.resolve({
-          title: 'Newest complete title',
-          messageSeqs: request.messages.map(message => message.seq),
-        })
+        return requests.length === 1 ? firstResult.promise : secondResult.promise
       },
     }
     ctx.sessionTitle.register(provider)
@@ -429,21 +426,33 @@ describe('SessionTitleService Provider lifecycle', () => {
     })
     const first = appendHumanPrompt(session, 'First prompt')
     await settle()
+    expect(ctx.sessionTitle.getAutomaticSettlement(session)).toBeUndefined()
     appendRoute(session)
+    const firstWork = ctx.sessionTitle.getAutomaticSettlement(session)
+    expect(firstWork).toBeInstanceOf(Promise)
+    const other = ctx.sessions.create(SessionId('other-title'))
+    expect(ctx.sessionTitle.getAutomaticSettlement(other)).toBeUndefined()
     await settle()
 
     const second = appendHumanPrompt(session, 'Second prompt')
     expect(requests[0]?.signal.aborted).toBe(true)
     appendRoute(session, 'change')
-    await settle()
+    const secondWork = ctx.sessionTitle.getAutomaticSettlement(session)
+    expect(secondWork).toBeInstanceOf(Promise)
+    expect(secondWork).not.toBe(firstWork)
+
+    firstResult.resolve({ title: 'Old ignored result', messageSeqs: [first.seq] })
+    await firstWork
+    expect(ctx.sessionTitle.getAutomaticSettlement(session)).toBe(secondWork)
+    expect(ctx.sessionTitle.get(session)?.title).not.toBe('Old ignored result')
+
+    secondResult.resolve({ title: 'Newest complete title', messageSeqs: [first.seq, second.seq] })
+    await secondWork
+    expect(ctx.sessionTitle.getAutomaticSettlement(session)).toBeUndefined()
     expect(ctx.sessionTitle.get(session)).toMatchObject({
       title: 'Newest complete title',
       messageSeqs: [first.seq, second.seq],
     })
-
-    firstResult.resolve({ title: 'Old ignored result', messageSeqs: [first.seq] })
-    await settle()
-    expect(ctx.sessionTitle.get(session)?.title).toBe('Newest complete title')
   })
 
   it('runs an all-messages revision when the next main request reuses its logged header', async () => {

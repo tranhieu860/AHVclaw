@@ -13,6 +13,8 @@ pnpm dsh --profile ahv "hello"
 pnpm ahv "hello"
 ```
 
+`ahv run` phát câu trả lời và kết thúc lượt trước khi chờ tên phiên. Bot runner chờ tối đa 5 giây mặc định cho title provider của phiên hiện tại trước khi thoát.
+
 Cần env var `AHV_API_KEY` cho router `auto.ahvchat.com/v1`.
 
 ## Đè gì so với base
