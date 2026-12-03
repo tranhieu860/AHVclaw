@@ -85,6 +85,18 @@ function message(overrides: Partial<TeamMessageSnapshot> = {}): TeamMessageSnaps
 }
 
 describe('Agent Teams projection events', () => {
+  it('restores a successor task owner name from the journal and checkpoint', () => {
+    const named = { ...task({ ownerId: ROOT }), ownerName: 'workspace-lead' }
+    const projected = project(ROOT, [
+      event('team/task', { version: 2, teamId: TEAM, task: named }, SessionSeq(0)),
+    ])
+
+    expect(teamState(projected).tasks).toEqual([named])
+    expect(teamProjectionDefinition.stateSchema.parse(JSON.parse(JSON.stringify(projected))))
+      .toEqual(projected)
+    expect(teamProjectionView(projected).tasks).toMatchObject([{ ownerName: 'workspace-lead' }])
+  })
+
   it('rejects retired tool-result content when restoring a native V4 Team checkpoint', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())

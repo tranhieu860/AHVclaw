@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-03-dsh-023a3-team-task-owner.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-03-dsh-023a3-team-task-owner.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-03-dsh-023a3-team-task-owner:
+  en: b76d7efde75d83ad
+  zh: a611ff32c8482c81
+/2026-12-03-dsh-023a3-team-task-owner/summary:
+  en: 3b55d4dff1e38813
+  zh: 8a811d78e835da97
+/2026-12-03-dsh-023a3-team-task-owner/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-03-dsh-023a3-team-task-owner/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-03-dsh-023a3-team-task-owner/compatibility:
+  en: 4717603bd8ad7992
+  zh: 8088cb72e6e3b8bf
+/2026-12-03-dsh-023a3-team-task-owner/verification:
+  en: 89ad323cc761202b
+  zh: bb238681fdf6c854
+/2026-12-03-dsh-023a3-team-task-owner/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

@@ -183,7 +183,7 @@ export class TeamTaskBoard {
           }
           if (!taskReady(state, current)) throw new TeamError(`team task "${current.id}" is blocked`, 'TEAM_TASK_BLOCKED')
           const assignee = resolveActiveMember(root, state, request.owner)
-          next = { ...current, status: 'in_progress', ownerId: assignee.id }
+          next = { ...this.withoutOwner(current), status: 'in_progress', ownerId: assignee.id }
           break
         }
         case 'delete': {
@@ -247,9 +247,9 @@ export class TeamTaskBoard {
     }
   }
 
-  /** Remove an optional owner field under exactOptionalPropertyTypes. */
+  /** Remove the owner identity and its display name together. */
   private withoutOwner(task: TeamTaskSnapshot): TeamTaskSnapshot {
-    const { ownerId: _ownerId, ...without } = task
+    const { ownerId: _ownerId, ownerName: _ownerName, ...without } = task
     return without
   }
 }

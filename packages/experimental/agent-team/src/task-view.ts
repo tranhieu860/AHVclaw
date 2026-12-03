@@ -37,9 +37,9 @@ export function taskReady(state: TeamState, task: TeamTaskSnapshot): boolean {
 export function projectTaskView(state: TeamState, task: TeamTaskSnapshot): TeamTaskView {
   const ownerName = task.ownerId === undefined
     ? undefined
-    : task.ownerId === brandString<SessionId>(state.id)
+    : task.ownerName ?? (task.ownerId === brandString<SessionId>(state.id)
       ? 'lead'
-      : state.members.find(member => member.id === task.ownerId)?.name
+      : state.members.find(member => member.id === task.ownerId)?.name)
   const warnings = new Set<string>()
   for (const other of state.tasks) {
     if (other.id === task.id || other.status !== 'in_progress') continue
