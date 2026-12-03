@@ -5,14 +5,37 @@ Lõi được nâng **bằng tay, theo tag phát hành của upstream**, không 
 CMS `ahvclaw.com/admin` → *AHV CLI* chỉ báo "lõi dsh X — upstream mới nhất Y
 (tụt N ngày)" và cảnh báo khi tụt quá 14 ngày; không có gì tự merge.
 
-Lần gần nhất: `dsh-v0.2.0-rc.2` → `dsh-v0.2.1-rc.3` (26/10/2026, nhánh
-`upgrade-dsh-0.2.1-rc.3`, 1.931 commit, 7 xung đột; dựng + test trên máy làm
-việc #48). Lần trước: `dsh-v0.2.0-rc.1` → `dsh-v0.2.0-rc.2` (04/10/2026, 187
-commit, 6 xung đột) và `dsh-v0.1.1-rc.1` → `dsh-v0.2.0-rc.1` (29/09/2026, 7.171
-commit, 24 xung đột).
+Lần gần nhất: `dsh-v0.2.1-rc.3` → `dsh-v0.2.3-alpha.3` (03/12/2026, Pha A việc
+#1683 trên #48, 7.721 commit, 11 tệp xung đột). Lần trước: `dsh-v0.2.0-rc.2` →
+`dsh-v0.2.1-rc.3` (26/10/2026, #937, 1.931 commit, 7 xung đột).
 
 Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-guide/<bản>/*/guide.md`
 — đọc hết các thư mục của những bản nằm giữa hai tag trước khi chạy thử.
+
+### Ghi chú phát hành lõi 0.2.3-alpha.3
+
+- Lõi lên dsh 0.2.3-alpha.3 và lớp gọi model `pi-ai` lên 1.3.0. Bot tiếp tục dùng
+  `--session-id`, `--resume`, `--system-file`, `--model` và luồng JSONL. Lượt
+  nối phiên chọn model theo lời gọi hiện tại và đợi cả cây subagent kết thúc.
+  Bốn model router AHV giữ cửa sổ 128.000 token, giới hạn đầu ra 64.000 và dùng
+  16.384 token dư địa compaction để đổi model trong phiên đang mở.
+- Kho mặc định tiếp tục ghi JSONL `session.v4`. Bản lùi dùng bản cầu
+  `bridge-023a3-events` trên v0.2.115 để đọc `workspace-root/change`, `team/mode`,
+  `action-cards/decision` và header `origin: "side"`. Với profile dùng SQLite
+  làm kho chính, chuẩn bị bản sao trước khi schema tự nâng từ 1 lên 3.
+- Phiên từng đổi thư mục bằng công cụ `working_directory` sẽ mở ở thư mục gốc
+  đã lưu. Lõi mới dành việc đổi thư mục cho thao tác của Host. Schedule giữ
+  lịch cũ khi đọc và ghi schema 2 kể từ lần thay đổi đầu tiên. Sao lưu kho
+  Schedule trước khi thử để còn đường lùi.
+- Node được hỗ trợ là `^24.22.3 || >=26.13.1`, pnpm 11.28.5. Gói prebuilt chứa
+  mã dựng và native addon. Khi chạy, wrapper dùng Node trên PATH của tiến
+  trình bot/web. `ahv doctor` đọc `engines.node` của lõi đang cài. Xác nhận cả
+  Node và glibc của máy trước khi chọn kênh thử.
+- Web giữ thương hiệu AHV, cổng đăng nhập ngoài trên loopback và kiểm tra
+  Host/Origin. Auth/gửi log về DeepSeek và hai đường giọng nói cloud mới đều tắt
+  trong profile AHV. Kho subscriptions và các pin plugin của v0.2.115 được giữ.
+- Trước khi phát hành, kiểm việc mở và nối phiên qua cả hai phiên bản, và
+  xác nhận browser tool, skin, đăng nhập và gọi model trên đúng gói prebuilt.
 
 ### Ghi chú phát hành lõi 0.2.1-rc.3
 
@@ -39,8 +62,6 @@ Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-gui
   mục "Phát hành + lùi".
 - `ahv web --host 0.0.0.0` (hay `::`) bị lõi mới từ chối; ahv-web phải bind một
   địa chỉ cụ thể (máy AHV dùng 127.0.0.1 sau cổng đăng nhập).
-
-### Ghi chú phát hành lõi 0.2.0-rc.2 (AHV CLI v0.2.59)
 
 ### Ghi chú phát hành lõi 0.2.0-rc.2 (AHV CLI v0.2.59)
 
@@ -84,20 +105,26 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
 |---|---|---|
 | `apps/cli/package.json` | bin `ahv`; phụ thuộc `@ahvclaw/dsh-bundle-ahv` | giữ cả hai (0.2 chỉ phân giải plugin trong bao đóng phụ thuộc của bản cài — thiếu dòng này là bot-runner không nạp, `ahv run` treo) |
 | `apps/cli/src/bin.ts` | `withAhvDefaultProfile()` | lấy bản upstream, cấy lại hàm quanh `process.argv.slice(2)` trong `parseDshArgs(...)` (rc.2: thêm tham số thứ 3 `manageDesktopProfile`; 0.2.1 không đổi) |
-| `packages/boot/app-boot/src/profile.ts` | profile `ahv`, `ahv-web` | thêm vào `PROFILE_TEMPLATES` theo định dạng mới |
+| `packages/util/official-bundles/src/bundles.ts` | profile `ahv`, `ahv-web` | thêm vào `PROFILE_TEMPLATES`. Lõi 0.2.3 chuyển danh sách từ app-boot sang gói official-bundles. |
 | `packages/bundle/ahv/**` | bundle AHV (router, persona, plugin, bot-runner) | của AHV; soát id dòng base/headless còn tồn tại, khoá cấu hình đổi tên (0.2: `persona` → `personaPrefix`), dòng upstream đã đưa vào base (0.2: storage, projection-cache) |
-| `packages/bundle/ahv/src/bot-runner.ts` | `ahv run`: JSONL cho bot, `--model` (lựa chọn gắn vào Agent là model đã chọn), `--system-file` (section `ahv:system-file`, không nội suy), chờ subagent con + `agent/error` như runner headless upstream, `--resume` phiên mất thư mục gốc → lỗi `session_dir_missing` để bot mở phiên mới | mỗi lần gộp so với `packages/bundle/headless/src/index.ts` của upstream và cấy lại thay đổi của vòng chờ; test `packages/bundle/ahv/tests/*.spec.ts` |
+| `packages/bundle/ahv/src/bot-runner.ts`, `cordis.patch.bot.yml`, `cordis.patch.list-models.yml` | `ahv run`: JSONL, ghim model cho Agent, `--system-file` nguyên văn, đợi cây subagent và theo dõi `agent/error`. `--resume` phiên mất thư mục gốc trả `session_dir_missing`. | đối chiếu runner headless upstream. Từ 0.2.3, đặt route qua `agentOptions` lúc tạo và `agent.model.select()` lúc nối, đợi `waitForTreeWork`. Sandbox của bot lấy cwd từ `botStartup`; đường catalog dùng cwd của tiến trình. |
 | `packages/bundle/ahv/package.json` | ngoài plugin, khai các gói lõi mà plugin AHV đòi làm peer (`workspace:^`: client-*, settings, tools, commands, attachment, home-paths, host-webserver, web) | thiếu thì lõi mới không thoả khoảng peer cũ của plugin, `pnpm install` đi tìm bản 0.1/0.2.0 trên npm và hỏng (`ERR_PNPM_NO_MATCHING_VERSION`); peer mới của plugin thì thêm vào đây |
 | `packages/session/session-list-metadata` | projection cho `ahv run` | đồng bộ với `sessionListMetadata` của session-controller |
 | `packages/session/session-format-v0-to-v1/src/ahv-fork-legacy.ts` | chuẩn hoá phiên do lõi 0.1.1-rc.1 ghi | giữ; thiếu là mọi hội thoại bot cũ bị từ chối |
-| `packages/client/connection` (`browserAuth: external`) | ahv-web bind loopback sau cổng ahv-web-ui-auth | giữ; 0.2.1 viết lại xác thực (Peer chủ cho trình duyệt, Peer API qua `/connect`): `admit()` trả Peer chủ cho mọi yêu cầu qua rào Host/Origin, `/connect` trả 401 vì không có launch token; vá AHV trong `cordis.patch.web.yml` phải chép đúng biểu thức `trustedHosts` của hàng connection web-app (0.2.1: `ctx.webStartup.trustedHosts`, test `web-connection.spec.ts`) |
-| `packages/bundle/ahv/cordis.patch*.yml` (telemetry) + `ahv-wrapper.sh` (`DSH_TELEMETRY_DISABLED=1`) | không gửi gì về DeepSeek (0.2 bật mặc định gửi log phiên khi có phản hồi); tắt tài khoản DeepSeek trên web | mỗi lần gộp: soát dòng mới gửi dữ liệu ra ngoài trong `packages/bundle/{base,web-app}`; `scripts/prod/tests/test-no-telemetry.sh` phải xanh |
+| `packages/client/connection` (`browserAuth: external`) | ahv-web bind loopback sau cổng ahv-web-ui-auth | 0.2.3 đăng ký Peer chủ qua `connection.authentication` sau rào Host/Origin. Tắt `authentication-token` khi external, trả 401 tại `/connect`, kiểm listener loopback. Giữ biểu thức `ctx.webStartup.trustedHosts` theo hàng connection web-app. |
+| `packages/bundle/ahv/cordis.patch*.yml` và `ahv-wrapper.sh` (`DSH_TELEMETRY_DISABLED=1`) | Tắt telemetry, log phiên, đăng nhập, API chính thức và inventory DeepSeek. Tắt thêm cloud ASR/TTS của 0.2.3. | soát các đường gửi dữ liệu mới trong base, web-app và bundle tùy chọn. Chạy `scripts/prod/tests/test-no-telemetry.sh --strict`. |
 | `packages/client/**/locales.ts`, `apps/web/index.html`, `vite.config.ts`, `Rows.module.css` | thương hiệu AHV, tiêu đề, lời chào, thao tác hàng trên màn cảm ứng | lấy upstream, thay chữ |
 | `pnpm-workspace.yaml` | allowBuilds + miễn tuổi phát hành cho plugin AHV; override `playwright: 1.62.1` (dsh-browser dùng bản hoist, máy AHV có Chromium 1234) | upstream + khối AHV; `scripts/prod/tests/test-browser-playwright.sh` phải xanh |
 | `patches/dsh-plugin-subscriptions.patch` (+ khoá theo tên trong `patchedDependencies`) | kho `~/.dsh/plugins/subscriptions/auth.json` là kho gốc của máy: làm mới lỗi (kể cả lỗi vĩnh viễn: Codex `refresh_token_reused/expired/invalidated`, `invalid_refresh_token`, `invalid_grant`; Claude/Grok/Antigravity `invalid_grant`; Copilot 401/403) KHÔNG xoá phiên của bất kỳ nhà cung cấp nào, vẫn báo `INVALID_CREDENTIAL`; token chết không gửi lại trong tiến trình; kho có phiên khác (login-sync) thì chạy hook auth-changed để pool bỏ án nghỉ; mọi lần ghi kho giữ lại mục plugin bỏ qua khi đọc (tài khoản thiếu token, nhà cung cấp lạ, mục không đọc được; đăng nhập mới bên cạnh mục không đọc được thì gộp tài khoản của mục đó — những mục này không hiện ở giao diện, bỏ bằng `ahv login forget <provider> <khoá>`; ghi kho không có khoá giữa các tiến trình, như trước); chỉ đăng xuất do người dùng mới xoá | nâng pin plugin: vá không áp được thì `pnpm install` đỏ (`ERR_PNPM_PATCH_FAILED`; admin hoàn tác pin, `install.sh` dừng) → chuyển vá sang bản mới; `scripts/prod/tests/test-subscriptions-keep-session.mjs` phải xanh (release-cli + CI prebuilt chạy trên cây dựng) |
 | `scripts/install-ahv-skin.sh` | skin-center của profile web đúng bản trong cây cài (bản `@linxin666/dsh-web-ui-all` dùng), không bao giờ `latest` | skin-center 0.4 có skin mặc định riêng (ảnh cá voi, chữ Trung) và không nạp skin `ahv`; `scripts/prod/tests/test-ahv-skin-version.sh` |
 | `README.md`, `README.i18n.yaml`, `.gitlab-ci.yml` (xoá) | trang AHV | giữ phía fork |
 | `scripts/prod/**`, `scripts/install-ahv-skin.sh`, `.github/workflows/prebuilt.yml` | công cụ phát hành AHV | của AHV |
+| `packages/bundle/ahv/cordis.patch*.yml`, `retired-models.ts`, `scripts/prod/ahv-bot.mjs` | Gọi thẳng AHV AI với khoá của máy (#976), giữ route `ahv-router` và chuyển `ahv-qwen38` sang `AHV-Holding`. | kiểm cả model chọn mặc định, model chỉ rõ trên CLI và model phục hồi từ phiên Web. |
+| `scripts/prod/ahv-bot.mjs`, `bot-list-models.ts` | Catalog làm mới theo tuổi và hạn 8 s (#1280, #1477), fallback khi spawn lỗi và warnings đã lọc (#1209). | soát cấu trúc catalog từ `ctx.llm` và chạy các bài models-refresh/child-warnings trong HOME tạm. |
+| `patches/dsh-plugin-subscriptions.patch`, `scripts/prod/ahv-bot.mjs` | Giữ TTL refresh, khoá auth tự phục hồi (#1083), san phẳng kho nhiều tài khoản và giữ mục lạ (#1430, #1435). | kiểm lock recovery, interop và import với kho giả. Bài import phải cô lập HOME, CLAUDE_CONFIG_DIR và mạng (#1478). |
+| `scripts/prod/ahv-plugin-grants.mjs`, `ahv-wrapper.sh` | Grant peer theo `package@phiên bản` và đúng phiên bản dsh trong `compatibility.json`; giữ grant người dùng. | dùng trình kiểm peer của core, sau đó chạy plugin thật. Browser 0.2.3 cần grant với 0.2.3-alpha.3. |
+| `scripts/prod/prune-releases.py`, `release-cli.sh`, `promote.sh`, `mirror-prebuilt.sh` | Giữ bản tải mới, các con trỏ và bản ngay trước stable (#1053, #1331). Sàn kho là ngưỡng cho phép lùi. | giữ cách kiểm sàn và chạy các bài retention, mirror, promote với thư mục giả. |
+| `.gitattributes`, `.gitignore` | Giữ thống kê repo fork, whitespace bản vá và bỏ qua `AHV_VERSION` sinh lúc cài. | lấy thêm quy tắc upstream và giữ các dòng AHV. |
 
 ## Kiểm bắt buộc trước khi phát hành
 
@@ -156,6 +183,9 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
   cầu mở và nối tiếp được phiên 0.2.1, rồi 0.2.1 mở lại phiên đó được (26/10, #48).
   Bản thật phải khai báo ba sự kiện trong `SessionEventMap` và sinh lại catalog
   (`pnpm run gen-persistence-catalog`), không sửa tay tệp sinh.
+- **Lùi từ 0.2.3-alpha.3**: đưa bản cầu rc.3 lên kênh phù hợp trước khi thử lõi
+  mới. Bản cầu đọc các hàng V4 và side conversation kể trên. Với SQLite làm
+  kho chính, đường lùi dùng bản sao schema cũ đã giữ trước khi nâng.
 - Lùi: `promote.sh <tag cũ>` hoặc nút *Lùi* trên CMS (chỉ trong các bản ≥ sàn);
   trên máy, updater lật `~/.ahv/src` về `versions/<tag cũ>`. Phiên đã nâng vẫn đọc được ở bản cũ
   (xem bước 4), nhưng các lượt chạy trên lõi mới không có ở bản cũ.
