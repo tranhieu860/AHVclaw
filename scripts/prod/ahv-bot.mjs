@@ -453,10 +453,11 @@ function findSessionFiles() {
   return result.sort((a, b) => b.mtime - a.mtime)
 }
 
-function readSessionMeta(entry) {
+function readSessionMeta(entry, { skipChildren = false } = {}) {
   try {
     const events = decodeSessionJsonl(entry.path)
     const header = events[0]
+    if (skipChildren && (header?.origin === 'side' || header?.origin === 'subagent')) return null
     // Count turn boundaries + assistant messages để bot phân biệt session
     // rỗng vs session có nội dung. Packed rows (text-chunks) count as many
     // events chỉ có 1 row — bot dùng number để status/handoff.
@@ -485,18 +486,21 @@ function readSessionMeta(entry) {
   }
 }
 
+function* findBotSessions() {
+  for (const entry of findSessionFiles()) {
+    const meta = readSessionMeta(entry, { skipChildren: true })
+    if (meta) yield meta
+  }
+}
+
 function sessionsList() {
-  const entries = findSessionFiles()
-  const list = entries.map(readSessionMeta)
+  const list = [...findBotSessions()]
   printJson({ sessions: list, count: list.length, root: SESSIONS_ROOT })
 }
 
 function sessionsLatest() {
-  const entries = findSessionFiles()
-  if (entries.length === 0) {
-    return printJson({ session: null, note: 'chưa có session nào' })
-  }
-  printJson({ session: readSessionMeta(entries[0]) })
+  for (const session of findBotSessions()) return printJson({ session })
+  printJson({ session: null, note: 'chưa có session nào' })
 }
 
 function sessionsShow(sessionId) {
