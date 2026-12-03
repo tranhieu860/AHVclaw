@@ -31,6 +31,10 @@
         displayName: AHV Router
         apiKeyEnv: AHV_API_KEY
         api: openai-completions
+        # The AHV router accepted these system messages under rc.3, including
+        # the caller's --system-file after --resume.
+        compat:
+          supportsMidConvoSystemMessages: true
         # Straight to AHV AI with this machine's own AHV_API_KEY. The router on
         # #1 (15.235.200.66:2022) ignored the caller's key and spent its own,
         # so one revoked key stopped every machine at once (#976).

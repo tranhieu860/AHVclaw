@@ -304,6 +304,7 @@ const chatTemplateKwarg: z<ChatTemplateKwargValue> = z.union([
 
 const compatProfile: z<PiAiCompatProfile> = z.object({
   supportsStore: z.boolean(),
+  supportsMidConvoSystemMessages: z.boolean(),
   supportsDeveloperRole: z.boolean(),
   supportsReasoningEffort: z.boolean(),
   supportsUsageInStreaming: z.boolean(),

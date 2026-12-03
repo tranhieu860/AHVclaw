@@ -17,6 +17,7 @@ Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-gui
 - Lõi lên dsh 0.2.3-alpha.3 và lớp gọi model `pi-ai` lên 1.3.0. Bot tiếp tục dùng
   `--session-id`, `--resume`, `--system-file`, `--model` và luồng JSONL. Lượt
   nối phiên chọn model theo lời gọi hiện tại và đợi cả cây subagent kết thúc.
+  Router AHV giữ chỉ dẫn `--system-file` ở vai trò hệ thống khi nối phiên.
   Bốn model router AHV giữ cửa sổ 128.000 token, giới hạn đầu ra 64.000 và dùng
   16.384 token dư địa compaction để đổi model trong phiên đang mở.
 - Kho mặc định tiếp tục ghi JSONL `session.v4`. Bản lùi dùng bản cầu

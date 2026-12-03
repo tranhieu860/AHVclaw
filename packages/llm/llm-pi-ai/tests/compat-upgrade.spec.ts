@@ -26,6 +26,11 @@ describe('pi-ai gateway compatibility declarations', () => {
       .toMatchObject({ supportsMaxOutputTokens: false })
   })
 
+  it('lets an OpenAI-compatible gateway opt into system messages during a resumed conversation', () => {
+    expect(resolved({ supportsMidConvoSystemMessages: true }))
+      .toMatchObject({ supportsMidConvoSystemMessages: true })
+  })
+
   it.each(['chatTemplateKwargs', 'chatTemplateArgs'])('accepts thinking.budget in %s', (field) => {
     const value = { budget: { $var: 'thinking.budget' } }
     expect(resolved({ [field]: value })).toMatchObject({ [field]: value })
@@ -46,12 +51,13 @@ describe('pi-ai gateway compatibility declarations', () => {
     { thinkingTokenBudgetField: 'thinking_budget' },
     { vllmPriority: 0 },
     { supportsMaxOutputTokens: false },
+    { supportsMidConvoSystemMessages: true },
   ])('rejects fields on a protocol that cannot consume them: %j', (compat) => {
     expect(() => resolved(compat, 'anthropic-messages')).toThrow(/compat/)
   })
 
   it.each([
-    'supportsMidConvoEffort', 'allowedFallbackModels', 'supportsMidConvoSystemMessages',
+    'supportsMidConvoEffort', 'allowedFallbackModels',
     'supportsMidConvoToolAdditions', 'supportsMidConvoToolChanges', 'sessionAffinityFormat',
   ])('withholds catalog-owned %s', (field) => {
     expect(() => resolved({ [field]: true }, 'anthropic-messages'))
@@ -62,7 +68,7 @@ describe('pi-ai gateway compatibility declarations', () => {
     expect(() => resolveProfiles({
       mistral: { compat: { supportsMidConvoSystemMessages: true } as never },
     }))
-      .toThrow(/which is not configurable here/)
+      .toThrow(/it exists on openai-completions/)
   })
 
   it('keeps generic additions absent unless configured', () => {

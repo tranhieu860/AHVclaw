@@ -16,7 +16,12 @@ const LOADER_SCHEMA = yaml.DEFAULT_SCHEMA.extend([
 ])
 
 interface Row { id?: string; name?: string; config?: Record<string, unknown>; insert?: Row[] }
-interface Provider { apiKeyEnv?: string; baseURL?: string; models?: { id: string; contextWindow: number; maxTokens: number }[] }
+interface Provider {
+  apiKeyEnv?: string
+  baseURL?: string
+  compat?: { supportsMidConvoSystemMessages?: boolean }
+  models?: { id: string; contextWindow: number; maxTokens: number }[]
+}
 
 const PATCHES = ['../cordis.patch.yml', '../cordis.patch.web.yml']
 
@@ -37,6 +42,10 @@ describe.each(PATCHES)('%s', (path) => {
   it('calls AHV AI directly with the machine key', () => {
     expect(provider.baseURL).toBe('https://auto.ahvchat.com/v1')
     expect(provider.apiKeyEnv).toBe('AHV_API_KEY')
+  })
+
+  it('keeps system instructions in the system role on a resumed turn', () => {
+    expect(provider.compat?.supportsMidConvoSystemMessages).toBe(true)
   })
 
   it('lists the AHV models without the retired ahv-qwen38', () => {
