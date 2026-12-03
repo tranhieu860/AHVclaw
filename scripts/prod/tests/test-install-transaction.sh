@@ -9,13 +9,18 @@ export AHV_HOME="$HOME/.ahv" AHV_BIN="$HOME/bin" AHV_BRANCH=release
 export AHV_REPO_URL="file://$scratch/origin" GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-export REAL_MV="$(command -v mv)" EVENTS="$scratch/events" SYNC="$scratch/sync"
+export REAL_MV="$(command -v mv)" REAL_FLOCK="$(command -v flock)" EVENTS="$scratch/events" SYNC="$scratch/sync"
 export COREPACK_HOME="$scratch/corepack"
 mkdir -p "$AHV_HOME/bin" "$AHV_BIN" "$scratch/bin" "$SYNC"
 ln -s /bin/false "$scratch/bin/curl"
 cat > "$scratch/bin/corepack" <<'SH'
 #!/usr/bin/env bash
 exec pnpm "${@:2}"
+SH
+cat > "$scratch/bin/flock" <<'SH'
+#!/usr/bin/env bash
+if [ "${EXPECT_WAIT:-0}" = 1 ] && [ "$*" = '-x 8' ]; then touch "$SYNC/waiting"; fi
+exec "$REAL_FLOCK" "$@"
 SH
 cat > "$scratch/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
@@ -32,7 +37,11 @@ case "$1" in
     if [ "${FAIL_STEP:-}" = readiness ]; then exit 0; fi
     if [ "${PAUSE_BUILD:-0}" = 1 ]; then
       touch "$SYNC/build"
-      until [ -e "$SYNC/continue" ]; do sleep .05; done
+      for ((i = 0; i < 400; i++)); do
+        [ ! -e "$SYNC/continue" ] || break
+        sleep .05
+      done
+      test -e "$SYNC/continue"
     fi
     mkdir -p apps/cli/lib
     cp apps/cli/src/bin.ts apps/cli/lib/bin.js
@@ -42,6 +51,10 @@ SH
 cat > "$scratch/bin/mv" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${FAIL_STEP:-}" = persistent-src ] && [ "${*: -1}" = "$AHV_HOME/src" ]; then
+  echo 'EIO: all renames to the source path' >&2
+  exit 46
+fi
 if [ "${FAIL_STEP:-}" = publish ] && [ "${*: -1}" = "$AHV_HOME/src" ]; then
   source="${@: -2:1}"
   if [[ "$source" == */release.*/src ]] ||
@@ -60,7 +73,7 @@ case "${FAIL_STEP:-}:${*: -1}" in
 esac
 exec "$REAL_MV" "$@"
 SH
-chmod +x "$scratch/bin/"{corepack,pnpm,mv}
+chmod +x "$scratch/bin/"{corepack,pnpm,mv,flock}
 export PATH="$scratch/bin:$PATH"
 
 origin="$scratch/origin"
@@ -114,6 +127,7 @@ reject() {
     build) grep -F 'EIO: writing build output' "$scratch/failure" ;;
     readiness) grep -F 'apps/cli/lib/bin.js' "$scratch/failure" ;;
     publish) grep -F 'EIO: publishing source pointer' "$scratch/failure" ;;
+    persistent-src) grep -F 'EIO: all renames to the source path' "$scratch/failure" ;;
     wrapper|adapter) grep -F "EIO: publishing $phase" "$scratch/failure" ;;
   esac
 }
@@ -138,6 +152,15 @@ for mode in update reinstall; do
   done
 done
 legacy_retry="${1:-update}"
+if [ "$legacy_retry" = reinstall ]; then
+  reject reinstall persistent-src
+  test -d "$src/.git"
+  sed -n '1,6p' "$scratch/v1" > "$scratch/expected-legacy"
+  snapshot | sed -n '1,6p' > "$scratch/restored-legacy"
+  cmp "$scratch/expected-legacy" "$scratch/restored-legacy"
+  "$cli" doctor | grep -F 'v1:'
+  echo 'PASS: the old CLI remains callable when subsequent renames to src also fail'
+fi
 invoke "$legacy_retry"
 expect_release v2
 echo "PASS: legacy $legacy_retry retry activates one ready release"
@@ -174,10 +197,19 @@ snapshot > "$scratch/during"
 cmp "$scratch/v3" "$scratch/during"
 release v5
 first_events="$(wc -l < "$EVENTS")"
-invoke reinstall > "$scratch/concurrent-install" 2>&1 &
+EXPECT_WAIT=1 invoke reinstall > "$scratch/concurrent-install" 2>&1 &
 second=$!
-sleep .2
+for ((i = 0; i < 200; i++)); do
+  [ ! -e "$SYNC/waiting" ] || break
+  kill -0 "$second"
+  sleep .05
+done
+test -e "$SYNC/waiting"
 kill -0 "$second"
+if "$REAL_FLOCK" -xn "$AHV_HOME/.install.lock" true; then
+  echo 'FAIL: updater released the install lock before activation' >&2
+  exit 1
+fi
 test "$(wc -l < "$EVENTS")" = "$first_events"
 touch "$SYNC/continue"
 wait "$first" || { cat "$scratch/concurrent-update"; exit 1; }

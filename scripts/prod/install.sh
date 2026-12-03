@@ -89,7 +89,13 @@ cleanup() {
     if [ "$legacy_link" = 1 ]; then rm -f -- "$SRC" || status=1; fi
     if [ "$source_moved" = 1 ]; then
       if ! mv -T -- "$legacy/src" "$SRC"; then
-        warn "Không khôi phục được source tại $SRC. Bản cũ còn tại $legacy/src."
+        # A persistent rename error can still allow the old checkout to
+        # remain callable at the same path through a symlink.
+        if [ ! -e "$SRC" ] && [ ! -L "$SRC" ] && ln -s "$legacy/src" "$SRC"; then
+          warn "Khôi phục đường gọi tới bản cũ tại $SRC qua liên kết."
+        else
+          warn "Không khôi phục được source tại $SRC. Bản cũ còn tại $legacy/src."
+        fi
         legacy=""
         status=1
       fi
