@@ -288,7 +288,9 @@ export function projectJsonRun(
         return
       }
       case 'turn/end':
-        write({ type: 'status', phase: 'turn_end', turn: event.data.turn, reason: event.data.reason })
+        void ctx.sessions.flushTurn(agent.session, event).then(() => {
+          if (!disposed) write({ type: 'status', phase: 'turn_end', turn: event.data.turn, reason: event.data.reason })
+        }).catch((error: unknown) => { ctx.logger.warn('headless: terminal could not be published', error) })
         return
       case 'tool/call':
         write({

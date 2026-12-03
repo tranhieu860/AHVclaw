@@ -4,21 +4,25 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Deque } from '@deepseek-ai/dsh-deque'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { entryFor } from '../history.ts'
 import type { SessionProjectionChange, SessionEventEntry } from '../types.ts'
 
 /** Raw history notifications buffered before an opening cut is known. */
 export type EventItem =
-  | { readonly type: 'event'; readonly session: Session; readonly event: SessionEvent }
+  | { readonly type: 'event'; readonly session: Session; readonly event: SessionEvent; readonly commit?: Promise<void> }
+  | { readonly type: 'persisted'; readonly events: readonly SessionEvent[] }
   | { readonly type: 'created'; readonly session: Session; readonly end: number }
 
 /** A single subscription buffers before either consumption mode starts. */
 export class EventListener implements Disposable {
   private readonly buffer: ListenerBuffer<SessionEventEntry> | undefined
   private readonly disposes: (() => void)[] = []
+  private readonly commits = new WeakMap<SessionEventEntry, Promise<void>>()
   private firstReceivedSeq: number | undefined
   private nextExpectedSeq: number | undefined
+  private readonly input: { append(item: EventItem): void; prepend(item: EventItem): void }
 
   /**
    * @param ctx - context owning the event registrations.
@@ -26,19 +30,23 @@ export class EventListener implements Disposable {
    * @param signal - cancellation that wakes consumers.
    * @param queue - optional caller-owned buffer; only an internally created buffer is disposed here.
    */
-  constructor(ctx: Context, sessionId: SessionId, signal: AbortSignal,
-    queue?: Pick<ListenerBuffer<SessionEventEntry>, 'createInput' | 'capture'>) {
+  constructor(private readonly ctx: Context, sessionId: SessionId, signal: AbortSignal,
+    queue?: Pick<ListenerBuffer<SessionEventEntry>, 'createInput' | 'capture'>,
+    private readonly followExternalWrites = false) {
     signal.throwIfAborted()
     const buffer = queue ?? new ListenerBuffer(ctx, signal)
     this.buffer = queue === undefined ? buffer as ListenerBuffer<SessionEventEntry> : undefined
-    const input = buffer.createInput<EventItem>(item => this.transform(item))
+    const input = this.input = buffer.createInput<EventItem>(item => this.transform(item))
     const target = sessionId
     try {
       this.disposes.push(ctx.on('session/event', (session, event) => {
         if (session.id !== target) return
         buffer.capture(() => {
           this.recordFirst(event.seq)
-          input.append({ type: 'event', session, event })
+          const commit = event.type === 'turn/end' ? ctx.sessions.flushTurn(session, event) : undefined
+          // The subscriber may disconnect before it consumes the queued rejection.
+          void commit?.catch(() => undefined)
+          input.append({ type: 'event', session, event, ...(commit === undefined ? {} : { commit }) })
         })
       }, { global: true }))
       this.disposes.push(ctx.on('session/created', (session) => {
@@ -67,6 +75,32 @@ export class EventListener implements Disposable {
     this.nextExpectedSeq = cursor + 1
   }
 
+  /** Follow committed writes made by a separate local process while the Web writer is cold. */
+  watchStorage(sessionId: SessionId, signal: AbortSignal): void {
+    if (!this.followExternalWrites) return
+    const read = async (): Promise<void> => {
+      if (this.ctx.sessions.get(sessionId) !== undefined || this.nextExpectedSeq === undefined) return
+      using observation = await this.ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
+      if (observation.source !== 'prepared' || observation.persistedEventCount === undefined) return
+      const events = observation.events.slice(this.nextExpectedSeq, observation.persistedEventCount)
+      if (events.length > 0) this.input.append({ type: 'persisted', events })
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = async (): Promise<void> => {
+      try {
+        await read()
+      } catch (error: unknown) {
+        if (!signal.aborted && !(error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND')) {
+          this.ctx.logger.warn(`session-controller: external history for "${sessionId}" unavailable: ${String(error)}`)
+        }
+      } finally {
+        if (this.disposes.length > 0) timer = setTimeout(() => { void tick() }, 250).unref()
+      }
+    }
+    this.disposes.push(() => { clearTimeout(timer) })
+    void tick()
+  }
+
   private *transform(item: EventItem): Iterable<SessionEventEntry> {
     if (this.disposes.length === 0) return
     this.nextExpectedSeq ??= this.firstReceivedSeq
@@ -74,8 +108,15 @@ export class EventListener implements Disposable {
     this.nextExpectedSeq = result.next
     for (const event of result.events) {
       if (this.disposes.length === 0) return
-      yield entryFor(event)
+      const entry = entryFor(event)
+      if (item.type === 'event' && item.event === event && item.commit !== undefined) this.commits.set(entry, item.commit)
+      yield entry
     }
+  }
+
+  /** Share the driver's durability checkpoint before a client sees a terminal. */
+  async committed(entry: SessionEventEntry): Promise<void> {
+    await this.commits.get(entry)
   }
 
   private async *iterate(): AsyncIterable<SessionEventEntry> {
@@ -107,6 +148,13 @@ export function eventItem(item: EventItem, next?: number): {
   events: readonly SessionEvent[]
   next: number | undefined
 } {
+  if (item.type === 'persisted') {
+    const events = item.events.filter(event => next === undefined || event.seq >= next)
+    if (events.length > 0 && next !== undefined && events[0]?.seq !== next) {
+      throw new RemoteError('gateway/internal', `session event stream skipped seq ${next}`, {})
+    }
+    return { events, next: events.length > 0 ? (events.at(-1)?.seq ?? -1) + 1 : next }
+  }
   if (item.type === 'event') {
     if (next !== undefined && item.event.seq < next) return { events: [], next }
     if (next !== undefined && item.event.seq !== next) {

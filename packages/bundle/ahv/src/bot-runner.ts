@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, requestReceipt, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -42,6 +42,7 @@ export interface Config {
   readonly prompt: string
   readonly cwd: string
   readonly sessionId?: string | null
+  readonly requestId?: string | null
   readonly resumeSessionId?: string | null
   readonly model?: string | null
   readonly output: 'jsonl' | 'text'
@@ -55,6 +56,7 @@ export const Config: z<Config> = z.object({
   prompt: z.string().required(),
   cwd: z.string().required(),
   sessionId: z.string(),
+  requestId: z.string(),
   resumeSessionId: z.string(),
   model: z.string(),
   output: z.union([z.const('jsonl' as const), z.const('text' as const)]).default('jsonl'),
@@ -65,7 +67,7 @@ export const Config: z<Config> = z.object({
 
 /** Bot public JSONL event taxonomy. */
 type BotEvent =
-  | { type: 'session_meta'; session_id: string; cwd: string; model: string; resumed: boolean }
+  | { type: 'session_meta'; session_id: string; cwd: string; model: string; resumed: boolean; request_id?: string }
   | { type: 'assistant_delta'; text: string }
   | { type: 'tool_status'; name: string; status: 'running' | 'ok' | 'error'; summary: string }
   | { type: 'assistant_final'; text: string }
@@ -166,9 +168,7 @@ function translate(event: SessionEvent, state: TranslateState): BotEvent | null 
   if (event.type === 'assistant/message') {
     state.inputTokens += event.data.usage?.inputTokens ?? 0
     state.outputTokens += event.data.usage?.outputTokens ?? 0
-    const text = assistantText(event)
-    if (text === '') return null
-    return { type: 'assistant_final', text }
+    return null
   }
   if (event.type === 'tool/call') {
     state.toolNames.set(event.data.callId, event.data.name)
@@ -178,14 +178,6 @@ function translate(event: SessionEvent, state: TranslateState): BotEvent | null 
     const name = state.toolNames.get(event.data.message.toolCallId) ?? 'unknown'
     const failed = event.data.message.isError === true || event.data.error !== undefined
     return { type: 'tool_status', name, status: failed ? 'error' : 'ok', summary: '' }
-  }
-  if (event.type === 'turn/end') {
-    const kind = event.data.reason.kind
-    return {
-      type: 'turn_end',
-      reason: kind === 'completed' ? 'completed' : (kind === 'error' ? 'error' : 'stopped'),
-      usage: { input_tokens: state.inputTokens, output_tokens: state.outputTokens },
-    }
   }
   return null
 }
@@ -344,25 +336,23 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   const emitLock = { session: undefined as Session | undefined }
   const turnState = {
     lastTurnEndReason: null as { kind: string; error?: { code?: string; message?: string } } | null,
-    sawAssistantFinal: false,
-    lastAssistantText: '',
+    assistantFinals: [] as string[],
   }
   const translateState: TranslateState = { toolNames: new Map(), inputTokens: 0, outputTokens: 0 }
-  const dispose = ctx.on('session/event', (session: Session, event: SessionEvent) => {
-    if (emitLock.session === undefined || session.header.id !== emitLock.session.header.id) return
+  const observe = (event: SessionEvent) => {
     if (event.type === 'turn/end') {
       turnState.lastTurnEndReason = event.data.reason as { kind: string; error?: { code?: string; message?: string } }
     }
     if (event.type === 'assistant/message') {
       const text = assistantText(event)
-      if (text !== '') {
-        turnState.sawAssistantFinal = true
-        turnState.lastAssistantText = text
-      }
+      if (text !== '') turnState.assistantFinals.push(text)
     }
     const translated = translate(event, translateState)
     if (translated === null) return
     if (config.output === 'jsonl') emit(io, translated)
+  }
+  const dispose = ctx.on('session/event', (session: Session, event: SessionEvent) => {
+    if (session === emitLock.session) observe(event)
   })
   // Streaming text arrives on the live Assistant frame feed, not the durable
   // log. The bot only uses these rows as a "writing the answer" signal.
@@ -375,13 +365,24 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let cwd = config.cwd
   let checkedDirectory = config.cwd
 
+  if (persistence === undefined) throw new Error('bot-runner requires Session persistence')
+
   try {
-    if (resumed && workingDirectory !== undefined && persistence !== undefined) {
+    if (resumed && workingDirectory !== undefined) {
       // Check a read-only snapshot before resume can migrate the log or repair an interrupted turn.
       const id = SessionId(targetId)
       const reader = await persistence.open(id, 'read')
       try {
         const { events, eventState } = await reader.read()
+        const selected = events.findLast(event => String(event.type) === 'agent-preset/selected')?.data
+        const preset = typeof selected === 'object' && selected !== null && 'agentPreset' in selected
+          && typeof selected.agentPreset === 'string' ? selected.agentPreset : reader.header.agentPreset
+        if (preset !== undefined) {
+          throw new Error(`session "${id}" runs under agent preset "${preset}", which the bot runner does not compose`)
+        }
+        if (reader.header.origin === 'subagent') {
+          throw new Error(`session "${id}" is a subagent session and cannot be driven directly`)
+        }
         const snapshot = sessions.prepare(id, {
           seed: [...events], eventState, inheritedEventCount: reader.inheritedEventCount,
           meta: structuredClone(reader.header),
@@ -422,6 +423,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         emit(io, { type: 'assistant_delta', text: frame.chunk.text })
       }
     })
+    if (config.requestId != null) await sessions.flush(agent.session)
     if (config.output === 'jsonl') {
       emit(io, {
         type: 'session_meta',
@@ -429,6 +431,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         cwd,
         model: chosen.model,
         resumed,
+        ...config.requestId == null ? {} : { request_id: config.requestId },
       })
     }
     // A live Agent failure fails the run unless a later turn/end records a
@@ -442,25 +445,57 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         && failure !== undefined && event.seq >= failure.atSeq) failure = undefined
     })
     await agent.whenIdle()
-    agent.followup(createUserMessage({
-      content: [{ type: 'text', text: config.prompt }],
-      source: { kind: 'user' },
-    }))
-    // A delegated subagent answers through a later completion notice that
-    // starts another parent turn, so idle is final only once no child runs.
-    const subagents = ctx.get('subagents')
-    while (true) {
-      await agent.whenIdle()
-      const idleSeq = agent.session.seq
-      // Child settlement can wake the parent before the child wait observes it.
-      if (!await subagents?.waitForTreeWork(agent)
-        && agent.status === 'idle' && agent.session.seq === idleSeq) break
+    const readReceipt = async () => {
+      if (config.requestId == null) return undefined
+      await using reader = await persistence.open(agent.id, 'read')
+      const { events } = await reader.read()
+      return requestReceipt(events, reader.inheritedEventCount, config.requestId)
+    }
+    const receipt = await readReceipt()
+    const terminal = receipt?.attempt?.at(-1)
+    if (terminal?.type !== 'turn/end' || terminal.data.reason.kind === 'interrupted') {
+      const queued = receipt === undefined ? undefined
+        : [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find(message => message.id === receipt.message.id)
+      if (receipt !== undefined && queued === undefined) throw new Error(`request "${config.requestId}" has no recoverable input`)
+      const source = { kind: 'user' as const, ...config.requestId == null ? {} : { rpcId: config.requestId } }
+      agent.followup(queued ?? createUserMessage({ content: [{ type: 'text', text: config.prompt }], source }))
+      // A delegated completion notice can start another parent turn.
+      const subagents = ctx.get('subagents')
+      while (true) {
+        await agent.whenIdle()
+        const idleSeq = agent.session.seq
+        if (!await subagents?.waitForTreeWork(agent)
+          && agent.status === 'idle' && agent.session.seq === idleSeq) break
+      }
     }
     await sessions.flush(agent.session)
     if (failure !== undefined) throw failure.error
+    if (config.requestId != null) {
+      turnState.lastTurnEndReason = null
+      turnState.assistantFinals.length = 0
+      translateState.inputTokens = 0
+      translateState.outputTokens = 0
+      for (const event of (await readReceipt())?.attempt ?? []) {
+        if (event.type === 'assistant/message' || event.type === 'turn/end') observe(event)
+      }
+    }
 
-    // Text mode: also print the last assistant text for backwards compat.
-    if (config.output === 'text') io.stdout.write(turnState.lastAssistantText + '\n')
+    const reason = turnState.lastTurnEndReason?.kind
+    const text = turnState.assistantFinals.at(-1)
+    if (config.output === 'jsonl') {
+      if (reason === 'completed') {
+        for (const final of turnState.assistantFinals) emit(io, { type: 'assistant_final', text: final })
+      }
+      if (reason !== undefined && (reason !== 'completed' || text !== undefined)) {
+        emit(io, {
+          type: 'turn_end',
+          reason: reason === 'completed' ? 'completed' : reason === 'error' ? 'error' : 'stopped',
+          usage: { input_tokens: translateState.inputTokens, output_tokens: translateState.outputTokens },
+        })
+      }
+    } else {
+      io.stdout.write((text ?? '') + '\n')
+    }
 
     // Exit code contract: turn_end reason=completed + có assistant_final →
     // exit 0. Bất kỳ trạng thái nào khác (turn/end reason=error, agent-loop
@@ -482,7 +517,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       io.exit(2)
       return
     }
-    if (!turnState.sawAssistantFinal && config.output === 'jsonl') {
+    if (text === undefined && config.output === 'jsonl') {
       // Turn kết thúc completed nhưng model không trả text (rare — tool-only
       // turn hoặc empty reply). Bot cần phân biệt vs "success + có câu trả
       // lời", nên emit error stopped để bot handle.
@@ -496,7 +531,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       io.exit(1)
       return
     }
-    io.exit(0)
+    io.exit(reason === 'completed' && text !== undefined ? 0 : 1)
   } catch (error) {
     if (!resumed || emitLock.session !== undefined
       || !(error instanceof Error) || !('code' in error) || error.code !== 'WORKING_DIRECTORY_UNAVAILABLE') throw error

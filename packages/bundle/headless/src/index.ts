@@ -16,7 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
-import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, requestReceipt } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -51,6 +51,8 @@ export interface Config {
   task?: string
   /** Exact Session identity to adopt; absent for a fresh random identity. An id with no stored Session fails. */
   sessionId?: string
+  /** Optional caller key for replaying a settled prompt or continuing its interrupted input. */
+  requestId?: string
   /** Whether stdout carries the machine-readable event stream instead of final text. */
   json?: boolean
   /** Permission preset applied before the task; an explicit CLI flag takes precedence. Omission keeps current policy. */
@@ -62,6 +64,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   task: z.string(),
   sessionId: z.string(),
+  requestId: z.string(),
   json: z.boolean(),
   permissionMode: z.string(),
   approvalPolicy: z.union([...APPROVAL_POLICIES]),
@@ -87,8 +90,7 @@ interface HeadlessIo {
  * Fold one event of the interval that starts at `firstSeq`: keep the last
  * assistant text; only the final turn can establish completion.
  */
-function summarize(outcome: RunOutcome, firstSeq: SessionLogOffset, event: SessionEvent): void {
-  if (event.seq < firstSeq) return
+function summarize(outcome: RunOutcome, event: SessionEvent): void {
   if (event.type === 'turn/start') {
     outcome.started = true
     outcome.reason = undefined
@@ -308,6 +310,10 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
 
   const startup = ctx.get('headlessStartup')
+  const requestId = startup?.requestId ?? config.requestId
+  if (requestId !== undefined && ctx.get('sessionPersistence') === undefined) {
+    throw new Error('headless --request-id requires Session persistence')
+  }
   const permissionMode = startup?.permissionMode ?? config.permissionMode
   const approvalPolicy = startup?.approvalPolicy ?? config.approvalPolicy
   const approval = ctx.get('approval')
@@ -376,6 +382,14 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   if (approvalPolicy !== undefined && approval?.overrideOf(agent.session) !== approvalPolicy) {
     setApprovalPolicy(agent.session, approvalPolicy)
   }
+  const readReceipt = async () => {
+    if (requestId === undefined) return undefined
+    const query = ctx.get('sessionQuery')
+    if (query === undefined) throw new Error('headless --request-id requires Session history reads')
+    using observation = await query.observeSession(sessionId, { projectionMode: 'none' })
+    return requestReceipt(observation.events, observation.inheritedEventCount, requestId)
+  }
+  if (requestId !== undefined) await sessions.flush(agent.session)
   const firstSeq = agent.session.seq
   const outcome: RunOutcome = { started: false, text: '', reason: undefined }
   const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : undefined
@@ -393,26 +407,31 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   // Dispatch discards a listener exception; keep the first for the read below.
   let foldFailure: { error: unknown } | undefined
   const stopOutcome = agent.ctx.on('session/event', (session, event) => {
-    if (session !== agent.session || foldFailure !== undefined) return
+    if (session !== agent.session || event.seq < firstSeq || foldFailure !== undefined) return
     try {
-      summarize(outcome, firstSeq, event)
+      summarize(outcome, event)
     } catch (error: unknown) {
       foldFailure = { error }
     }
   })
   try {
     try {
-      agent.followup(createUserMessage({
-        content: [{ type: 'text', text: task }],
-        source: { kind: 'user' },
-      }))
-      const subagents = ctx.get('subagents')
-      while (true) {
-        await agent.whenIdle()
-        const idleSeq = agent.session.seq
-        // Child settlement can wake the parent before the child wait observes it.
-        if (!await subagents?.waitForTreeWork(agent)
-          && agent.status === 'idle' && agent.session.seq === idleSeq) break
+      const receipt = await readReceipt()
+      const terminal = receipt?.attempt?.at(-1)
+      if (terminal?.type !== 'turn/end' || terminal.data.reason.kind === 'interrupted') {
+        const source = { kind: 'user' as const, ...(requestId === undefined ? {} : { rpcId: requestId }) }
+        const queued = receipt === undefined ? undefined
+          : [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find(message => message.id === receipt.message.id)
+        if (receipt !== undefined && queued === undefined) throw new Error(`request "${requestId}" has no recoverable input`)
+        agent.followup(queued ?? createUserMessage({ content: [{ type: 'text', text: task }], source }))
+        const subagents = ctx.get('subagents')
+        while (true) {
+          await agent.whenIdle()
+          const idleSeq = agent.session.seq
+          // Child settlement can wake the parent before the child wait observes it.
+          if (!await subagents?.waitForTreeWork(agent)
+            && agent.status === 'idle' && agent.session.seq === idleSeq) break
+        }
       }
     } finally {
       stopReasoning?.()
@@ -420,6 +439,12 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     await sessions.flush(agent.session)
     if (failure !== undefined) throw failure.error
     if (foldFailure !== undefined) throw foldFailure.error
+    if (requestId !== undefined) {
+      outcome.started = false
+      outcome.text = ''
+      outcome.reason = undefined
+      for (const event of (await readReceipt())?.attempt ?? []) summarize(outcome, event)
+    }
     if (projection === undefined) io.stdout.write(outcome.text + '\n')
     else projection.finish(outcome.text, outcome.reason)
     if (outcome.reason?.kind === 'error') {

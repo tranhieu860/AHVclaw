@@ -35,6 +35,7 @@ export interface BotStartupValues {
   readonly cwd: string
   /** Caller-supplied session id (mutually exclusive with resumeSessionId). */
   readonly sessionId: string | undefined
+  readonly requestId?: string
   /** Resume an existing session by id (mutually exclusive with sessionId). */
   readonly resumeSessionId: string | undefined
   /** Model to run this turn on; `provider/model` pins the provider too. */
@@ -54,6 +55,7 @@ function botCommand(): Command {
     .helpOption('-h, --help', 'show this help')
     .requiredOption('--prompt-file <path>', 'file containing prompt text; `-` reads stdin')
     .option('--cwd <dir>', 'absolute working directory for the agent', process.cwd())
+    .option('--request-id <id>', 'idempotency key for this prompt within its Session')
     .option('--session-id <id>', 'caller-supplied session id (creates if new, mutually exclusive with --resume)')
     .option('--resume <id>', 'resume an existing session by id (mutually exclusive with --session-id)')
     .option('--model <id>', 'model for this turn; accepts `model` or `provider/model`')
@@ -86,6 +88,7 @@ export function apply(ctx: Context): void {
       promptFile: string
       cwd: string
       sessionId?: string
+      requestId?: string
       resume?: string
       model?: string
       output: OutputMode
@@ -95,6 +98,7 @@ export function apply(ctx: Context): void {
     if (opts.sessionId !== undefined && opts.resume !== undefined) {
       program.error('error: --session-id and --resume are mutually exclusive')
     }
+    if (opts.requestId?.trim() === '') program.error('error: --request-id requires a non-empty id')
     const cwd = isAbsolute(opts.cwd) ? opts.cwd : resolvePath(opts.cwd)
     let prompt = ''
     try {
@@ -106,6 +110,7 @@ export function apply(ctx: Context): void {
       prompt,
       cwd,
       sessionId: opts.sessionId,
+      ...opts.requestId === undefined ? {} : { requestId: opts.requestId },
       resumeSessionId: opts.resume,
       model: opts.model,
       output: opts.output,

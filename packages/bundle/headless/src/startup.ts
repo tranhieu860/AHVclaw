@@ -29,6 +29,7 @@ export interface HeadlessStartupValues {
   task: string | undefined
   /** Exact Session identity to adopt; absent for a fresh random identity. */
   sessionId: string | undefined
+  requestId?: string
   /** Whether stdout carries the machine-readable event stream instead of final text. */
   json: boolean
   /** Permission preset to apply before the task; absent preserves session policy. */
@@ -56,6 +57,7 @@ function headlessCommand(): Command {
     .description('Answer one task and exit; the answer goes to stdout and diagnostics to stderr.')
     .helpOption('-h, --help', 'show this help')
     .option('--json', 'write newline-delimited run events to stdout instead of the final message')
+    .option('--request-id <id>', 'idempotency key for this prompt within its Session')
     .option('--session-id <id>', 'adopt the persisted Session with this id; an unknown id is an error')
     .option('--permission-mode <preset>', 'select a configured permission preset for this task, including on resume')
     .addOption(new Option('--approval-policy <policy>', 'set approval behavior after selecting the permission preset')
@@ -86,7 +88,7 @@ function jsonRequested(argv: readonly string[]): boolean {
     const argument = argv[index]
     if (argument === '--') return false
     if (argument === '--json') return true
-    if (argument === '--session-id' || argument === '--permission-mode' || argument === '--approval-policy' || argument === '--add-dir') index += 1
+    if (argument === '--session-id' || argument === '--request-id' || argument === '--permission-mode' || argument === '--approval-policy' || argument === '--add-dir') index += 1
   }
   return false
 }
@@ -129,6 +131,7 @@ export function apply(ctx: Context): void {
     const options = program.opts<{
       json?: boolean
       sessionId?: string
+      requestId?: string
       permissionMode?: string
       approvalPolicy?: ApprovalPolicy
       addDir?: string[]
@@ -139,6 +142,7 @@ export function apply(ctx: Context): void {
     if (sessionId !== undefined && sessionId.trim() === '') {
       program.error('error: --session-id requires a non-empty session id')
     }
+    if (options.requestId?.trim() === '') program.error('error: --request-id requires a non-empty id')
     if (options.permissionMode !== undefined && options.permissionMode.trim() === '') {
       program.error('error: --permission-mode requires a non-empty preset name')
     }
@@ -148,6 +152,7 @@ export function apply(ctx: Context): void {
     ctx.provide(HEADLESS_STARTUP_SERVICE, {
       task,
       sessionId,
+      ...options.requestId === undefined ? {} : { requestId: options.requestId },
       json: options.json === true,
       ...options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode.trim() },
       ...options.approvalPolicy === undefined ? {} : { approvalPolicy: options.approvalPolicy },

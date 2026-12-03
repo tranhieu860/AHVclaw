@@ -7,6 +7,7 @@
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { Session, SessionEvent, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
+import { requestIdOf } from '@deepseek-ai/dsh-agent'
 import type {
   AgentEventDispatch,
   Inbox as InboxContract,
@@ -25,9 +26,10 @@ const inboxProjectionSchema = z.object({
   'next-step': messages,
 }).readonly()
 
-/** Claims for an unopened step: the current batch, and the batch an interrupted turn left behind. */
+/** Claims for an unopened step, identified inputs in its active turn, and interrupted work. */
 const inboxClaimSchema = z.object({
   pending: messages,
+  active: messages,
   interrupted: messages,
 }).readonly()
 
@@ -35,6 +37,7 @@ const inboxClaimSchema = z.object({
 const inboxStateSchema = z.object({
   queues: inboxProjectionSchema,
   claim: inboxClaimSchema,
+  logged: z.record(z.string(), z.literal(true)).readonly(),
 }).readonly()
 
 /** Pending queues and the claims for an unopened step. */
@@ -73,13 +76,13 @@ function foldInboxSplice(state: InboxProjectionState, event: SessionEvent<'agent
     const { claim } = state
     // A removal without an outcome records a claim.
     if (outcome !== 'canceled') {
-      return { queues, claim: { ...claim, pending: [...claim.pending, ...removed] } }
+      return { ...state, queues, claim: { ...claim, pending: [...claim.pending, ...removed] } }
     }
 
     const discarded = new Set(removed.map(message => message.id))
     for (const { id } of inserted) discarded.delete(id)
     const keep = (message: UserMessage) => !discarded.has(message.id)
-    return { queues, claim: { pending: claim.pending.filter(keep), interrupted: claim.interrupted.filter(keep) } }
+    return { ...state, queues, claim: { ...claim, pending: claim.pending.filter(keep), interrupted: claim.interrupted.filter(keep) } }
   } catch (error: unknown) {
     throw new Error(`invalid persisted inbox splice at session seq ${seq}`, { cause: error })
   }
@@ -96,25 +99,38 @@ export const inboxProjectionDefinition = {
   stateSchema: inboxStateSchema,
   init: (): InboxProjectionState => ({
     queues: { 'next-turn': [], 'next-step': [] },
-    claim: { pending: [], interrupted: [] },
+    claim: { pending: [], active: [], interrupted: [] },
+    logged: {},
   }),
   apply(state: InboxProjectionState, event): InboxProjectionState {
     switch (event.type) {
       case 'agent/inbox/spliced':
         return foldInboxSplice(state, event)
+      case 'user/message':
+        if (requestIdOf(event.data) === undefined || state.claim.active.length === 0) return state
+        return { ...state, logged: { ...state.logged, [event.data.id]: true } }
       case 'step/start':
         if (state.claim.pending.length === 0) return state
-        return { ...state, claim: { ...state.claim, pending: [] } }
+        return { ...state, claim: {
+          ...state.claim, pending: [],
+          active: [...state.claim.active, ...state.claim.pending.filter(message => requestIdOf(message) !== undefined)],
+        } }
       case 'turn/end': {
-        const { pending, interrupted } = state.claim
-        if (pending.length === 0 && interrupted.length === 0) return state
-        return { ...state, claim: { pending: [], interrupted: event.data.reason.kind === 'interrupted' ? pending : [] } }
+        const { pending, active, interrupted } = state.claim
+        const recover = event.data.reason.kind === 'interrupted' ? [...active, ...pending] : []
+        const unique = new Map(recover.map(message => [message.id, message]))
+        // A later wake can still owe an older, interrupted input parked in the queue.
+        const logged = Object.fromEntries([...unique.values(), ...state.queues['next-turn'], ...state.queues['next-step']]
+          .filter(message => Object.hasOwn(state.logged, message.id)).map(message => [message.id, true] as const))
+        if (pending.length === 0 && active.length === 0 && interrupted.length === 0
+          && Object.keys(logged).length === Object.keys(state.logged).length) return state
+        return { ...state, logged, claim: { pending: [], active: [], interrupted: [...unique.values()] } }
       }
       case 'session/end-seed': {
         // A fork inherits its parent's queue, never a claim the parent's turn left unopened.
-        const { pending, interrupted } = state.claim
-        if (event.data.inherited !== true || (pending.length === 0 && interrupted.length === 0)) return state
-        return { ...state, claim: { pending: [], interrupted: [] } }
+        const { pending, active, interrupted } = state.claim
+        if (event.data.inherited !== true || (pending.length === 0 && active.length === 0 && interrupted.length === 0)) return state
+        return { ...state, logged: {}, claim: { pending: [], active: [], interrupted: [] } }
       }
       default:
         // Other Session events leave the inbox unchanged.
@@ -125,7 +141,7 @@ export const inboxProjectionDefinition = {
     viewSchema: inboxProjectionSchema as unknown as z.ZodType<InboxWireState>,
     view: ({ queues }) => toInboxWireState(queues),
   },
-  stateVersion: 3,
+  stateVersion: 4,
 } satisfies ProjectionDefinition<'inbox', InboxProjectionState>
 
 /**
@@ -177,6 +193,11 @@ export class ReactLoopInbox implements InboxContract {
     if (claims.length === 0) return
     const queued = new Set([...state.queues['next-turn'], ...state.queues['next-step']].map(message => message.id))
     this.splice('next-turn', 0, 0, claims.filter(message => !queued.has(message.id)))
+  }
+
+  /** A recovered request already written as model input in an interrupted attempt. */
+  wasLogged(message: UserMessage): boolean {
+    return Object.hasOwn(this.readState().logged, message.id)
   }
 
   /** Whether either pending-message list contains work. */

@@ -1104,6 +1104,21 @@ export class SessionStore extends Service {
     return callbacks.length > 0
   }
 
+  private readonly turnCommits = new WeakMap<SessionEvent<'turn/end'>, Promise<void>>()
+
+  /**
+   * Await the storage checkpoint for a published terminal. Defer the flush until
+   * synchronous event routing has enqueued the terminal itself.
+   */
+  flushTurn(session: Session, event: SessionEvent<'turn/end'>): Promise<void> {
+    let commit = this.turnCommits.get(event)
+    if (commit === undefined) {
+      commit = Promise.resolve().then(async () => { await this.flush(session) })
+      this.turnCommits.set(event, commit)
+    }
+    return commit
+  }
+
   /** Return the exact live entry; detached/prepared objects reject. */
   private liveEntryFor(session: Session): SessionEntry {
     const entry = attachments.get(session)

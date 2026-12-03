@@ -39,6 +39,7 @@
         prompt: !!js ctx.botStartup.prompt
         cwd: !!js ctx.botStartup.cwd
         sessionId: !!js ctx.botStartup.sessionId
+        requestId: !!js ctx.botStartup.requestId
         resumeSessionId: !!js ctx.botStartup.resumeSessionId
         model: !!js ctx.botStartup.model
         output: !!js ctx.botStartup.output

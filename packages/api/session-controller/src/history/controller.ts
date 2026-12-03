@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionLogOffset, SessionSeq, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import {
   DEFAULT_MAX_MESSAGES, paginate, pageRecords, entryFor, addressId,
@@ -25,7 +25,7 @@ export class HistoryController {
   readonly streamsListener: SessionAssistantStreamsListener
 
   /** @param ctx - Host context carrying Session reads and projections. */
-  constructor(private readonly ctx: Context) {
+  constructor(private readonly ctx: Context, readonly followExternalWrites = false) {
     this.streamsListener = new SessionAssistantStreamsListener(this.ctx)
   }
 
@@ -55,9 +55,23 @@ export class HistoryController {
    * @returns subscription readiness followed by event frames; readiness does not establish existence.
    */
   async *observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
-    using listener = new EventListener(this.ctx, addressId(request.address), signal)
+    const id = addressId(request.address)
+    using listener = new EventListener(this.ctx, id, signal, undefined, this.followExternalWrites)
+    if (this.followExternalWrites) {
+      try {
+        using observation = await this.ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'none' })
+        listener.setCursor(observation.persistedEventCount === undefined ? observation.cursor : observation.persistedEventCount - 1)
+      } catch (error: unknown) {
+        if (!(error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND')) throw error
+        listener.setCursor(-1)
+      }
+      listener.watchStorage(id, signal)
+    }
     yield { type: 'ready' }
-    yield* listener.events()
+    for await (const entry of listener.events()) {
+      if (entry.event.type === 'turn/end') await listener.committed(entry)
+      yield entry
+    }
   }
 
   /**
@@ -183,6 +197,13 @@ export class HistoryController {
       throw error
     }
     try {
+      const live = this.ctx.sessions.get(sessionId)
+      if (observation.source === 'live' && live !== undefined && live.header === observation.header) {
+        const terminal = observation.events.findLast(event => event.type === 'turn/end')
+        if (terminal !== undefined) {
+          await this.ctx.sessions.flushTurn(live, terminal)
+        }
+      }
       signal.throwIfAborted()
     } catch (error: unknown) {
       observation[Symbol.dispose]()

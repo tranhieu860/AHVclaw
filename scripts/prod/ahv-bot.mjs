@@ -2868,7 +2868,7 @@ function usage() {
   ahv sessions list --json
   ahv sessions show SESSION_ID --json
   ahv sessions latest --json
-  ahv run --prompt-file PATH --cwd DIR [--session-id ID | --resume ID] [--system-file PATH] --output jsonl --no-color --no-banner
+  ahv run --prompt-file PATH --cwd DIR [--session-id ID | --resume ID] [--request-id ID] [--system-file PATH] --output jsonl --no-color --no-banner
   ahv version
 `)
   process.exit(2)

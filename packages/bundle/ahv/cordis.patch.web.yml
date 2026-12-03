@@ -184,3 +184,8 @@
 # read the catalog. skill-filesystem loads ~/.dsh/skills + workspace skills.
 - id: skill-filesystem
   disabled: false
+
+# AHV CLI and Web share one writer per Session. Release it once the Web turn settles.
+- id: session-controller
+  config:
+    releaseIdleWriters: true

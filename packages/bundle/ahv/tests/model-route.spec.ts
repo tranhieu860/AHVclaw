@@ -35,8 +35,15 @@ async function requestSelection(model: string | undefined, resumed = false): Pro
         appExit: resolve,
         agents: { create: open, resume: open },
         agentDefaultModel: { currentSelection: () => DEFAULT },
-        workingDirectory: { get: () => '/tmp', ensure: async () => '/tmp' },
-        sessions: { flush: () => Promise.resolve() },
+        workingDirectory: { get: () => '/tmp', resolve: async () => '/tmp', ensure: async () => '/tmp' },
+        sessionPersistence: {
+          open: async () => ({
+            header: agent.session.header,
+            read: async () => ({ events: [] }),
+            close: async () => {},
+          }),
+        },
+        sessions: { flush: () => Promise.resolve(), prepare: () => agent.session },
         llm: {
           listProviders: () => [{ id: 'ahv-router' }, { id: 'claude' }],
           listModels: (id: string) => Promise.resolve(id === 'claude' ? [{ id: 'claude-haiku-5-5' }] : [{ id: 'AHV-Holding' }]),

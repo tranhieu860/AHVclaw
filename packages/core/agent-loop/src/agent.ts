@@ -17,7 +17,7 @@ import type {
   PreStepDecision,
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
-import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
+import { AgentModel, agentEvents, assembleContextFor, requestIdOf } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
@@ -148,6 +148,7 @@ export class ReactLoopAgent implements Agent {
     this.inbox = new ReactLoopInbox(projections.inbox, session, this.dispatch)
     this.phase = { kind: 'idle', lastTurn }
     this.runtimeContext = new RuntimeContextProjection(this.ctx, session)
+
   }
 
   get status(): AgentStatus {
@@ -169,7 +170,9 @@ export class ReactLoopAgent implements Agent {
     // Captured before the insertion so a reentrant cancel from a splice observer cannot reclassify it.
     const wakingAfterAbort = wakeup && this.phase.kind !== 'idle' && this.phase.abort.signal.aborted
     const resolvedTarget = wakingAfterAbort ? 'next-turn' : target
-    this.inbox.splice(resolvedTarget, Infinity, 0, [message])
+    const alreadyPending = requestIdOf(message) !== undefined
+      && (this.inbox.nextTurn.some(input => input.id === message.id) || this.inbox.nextStep.some(input => input.id === message.id))
+    if (!alreadyPending) this.inbox.splice(resolvedTarget, Infinity, 0, [message])
     if (wakeup) this.wakeDriver(wakingAfterAbort)
   }
 
@@ -406,7 +409,8 @@ export class ReactLoopAgent implements Agent {
     } finally {
       try {
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
-        this.session.append('turn/end', { turn, reason: turnEnds! })
+        const terminal = this.session.append('turn/end', { turn, reason: turnEnds! })
+        await this.ctx.sessions.flushTurn(this.session, terminal)
       } catch (error: unknown) {
         this.throwError(error)
       }
@@ -448,7 +452,7 @@ export class ReactLoopAgent implements Agent {
               this.session.append('user/message', context, { surfaceOp: 'append' })
               contextAdmitted = true
             }
-          } else {
+          } else if (!this.inbox.wasLogged(message)) {
             this.session.append('user/message', message, { surfaceOp: 'append' })
           }
         }

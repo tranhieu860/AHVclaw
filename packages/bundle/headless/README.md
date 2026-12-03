@@ -39,6 +39,11 @@ The agent works through the task, streams each non-empty provider reasoning delt
 { echo "Summarize these changes:"; git diff --stat; } | dsh --profile headless
 ```
 
+For a retryable invocation, pass `--request-id ID` and retain the Session ID emitted by `--json`.
+Repeat with both `--session-id SESSION` and the same request ID to retrieve its settled turn or resume
+its interrupted input. A `session` event identifies the Session. A completed `turn_end` status and a
+`final` record with a completed reason follow the storage checkpoint.
+
 The task and run options use these settings:
 
 | Field | Default | Meaning |

@@ -56,6 +56,7 @@ async function runBot(script: {
       appExit: resolve,
       agents: { create: () => Promise.resolve({ agent }) },
       agentDefaultModel: { currentSelection: () => ({ provider: 'ahv-router', model: 'AHV-Holding' }) },
+      sessionPersistence: {},
       sessions: { flush: () => Promise.resolve() },
       subagents: script.waitForTreeWork === undefined
         ? undefined

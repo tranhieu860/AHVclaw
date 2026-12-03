@@ -33,7 +33,7 @@ export class WebController {
     const sessionId = addressId(request.address)
     const spec = resolveHistoryRequest(request)
     using queue = new ListenerBuffer<SessionFollowFrame>(this.ctx, signal)
-    using listener = new EventListener(this.ctx, sessionId, signal, queue)
+    using listener = new EventListener(this.ctx, sessionId, signal, queue, this.historyController.followExternalWrites)
     const streams = this.historyController.streamsListener
     using assistantListener = request.assistantStream === true
       ? streams.bind(sessionId, signal, queue)
@@ -51,6 +51,7 @@ export class WebController {
       ...history(observation, spec),
     }
     listener.setCursor(opening.cursor)
+    listener.watchStorage(sessionId, signal)
     if (assistantListener !== undefined) {
       const { baseline: assistantStream, ordinal } = assistantListener.snapshot()
       opening = { ...opening, assistantStream }
@@ -59,7 +60,7 @@ export class WebController {
     // Increments come from the queue, so the opening ends this lease in every branch;
     // activation continues on its own retained lease. Promotion starts before the opening is
     // delivered, so a consumer that stops after the snapshot still gets the activation it asked for.
-    if (request.activate === true && !signal.aborted
+    if (request.activate === true && !this.historyController.followExternalWrites && !signal.aborted
       && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
       const promotion = observation.retain()
       observation[Symbol.dispose]()
@@ -73,6 +74,9 @@ export class WebController {
       observation[Symbol.dispose]()
     }
     yield opening
-    yield* queue.items()
+    for await (const frame of queue.items()) {
+      if (frame.type === 'event' && frame.event.type === 'turn/end') await listener.committed(frame)
+      yield frame
+    }
   }
 }

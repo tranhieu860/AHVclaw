@@ -73,6 +73,7 @@ function harness(
   const lines: string[] = []
   const sessionListeners = new Set<(session: unknown, event: SessionEvent) => void>()
   const ctx = {
+    sessions: { flushTurn: () => Promise.resolve() },
     on(name: string, handler: unknown) {
       if (name === 'session/event') sessionListeners.add(handler as never)
       return () => { sessionListeners.delete(handler as never) }
@@ -108,7 +109,7 @@ describe('--json projection', () => {
     expect((test.parsed()[1]?.text as string).length).toBe(8 * 1024)
   })
 
-  it('reports turn and step boundaries with the turn-end reason', () => {
+  it('reports the turn-end reason after the storage checkpoint', async () => {
     const test = harness()
     test.emitSession({ type: 'turn/start', data: { turn: 1 } } as unknown as SessionEvent)
     test.emitSession({ type: 'step/start', data: { turn: 1, step: 1 } } as unknown as SessionEvent)
@@ -116,6 +117,8 @@ describe('--json projection', () => {
       type: 'turn/end',
       data: { turn: 1, reason: { kind: 'completed' } },
     } as unknown as SessionEvent)
+    expect(test.parsed().some(row => row.phase === 'turn_end')).toBe(false)
+    await Promise.resolve()
     expect(test.parsed().slice(1)).toEqual([
       { type: 'status', phase: 'turn_start', turn: 1 },
       { type: 'status', phase: 'step_start', turn: 1, step: 1 },

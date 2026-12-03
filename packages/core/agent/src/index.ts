@@ -688,3 +688,5 @@ export class AgentRegistry extends Service {
 }
 
 export default AgentRegistry
+
+export { requestIdOf, requestReceipt } from './request-receipt.ts'

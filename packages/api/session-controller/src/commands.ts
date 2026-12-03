@@ -1,3 +1,4 @@
+import { requestIdOf } from '@deepseek-ai/dsh-agent'
 /** Session commands whose activation policy is explicit at each Remote method. */
 
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -340,20 +341,25 @@ export class SessionCommandController {
    * @param source - caller metadata recorded on the accepted ordinary or retry user message.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+  prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+    return this.agents.admitPrompt(request.sessionId, () => this.admitPrompt(request, source))
+  }
+
+  private async admitPrompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
-    if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+    if (this.hasPromptRequest(agent.session, request.requestId)) return this.confirmPrompt(agent, request.requestId)
     if (request.content.length === 0) {
       try {
-        return await agent.runMaintenance(() => {
+        await agent.runMaintenance(async () => {
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
             throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
           }
           agent.followup(createUserMessage({ content: [], source }))
-          return Promise.resolve({ accepted: true as const })
         })
+        await this.ctx.sessions.flush(agent.session)
+        return { accepted: true }
       } catch (error: unknown) {
         if (remoteErrorOf(error) !== undefined) throw error
         const reason = String(error)
@@ -368,7 +374,7 @@ export class SessionCommandController {
     const hasImage = admission.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (this.hasPromptRequest(agent.session, request.requestId)) return this.confirmPrompt(agent, request.requestId)
         if (hasImage) {
           const current = agent.model.current()
           if (current !== undefined) {
@@ -383,7 +389,7 @@ export class SessionCommandController {
           }
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (this.hasPromptRequest(agent.session, request.requestId)) return this.confirmPrompt(agent, request.requestId)
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -397,7 +403,7 @@ export class SessionCommandController {
         else agent.followup(message)
         binding.commit()
       } catch (error) {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (this.hasPromptRequest(agent.session, request.requestId)) return this.confirmPrompt(agent, request.requestId)
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
@@ -405,9 +411,18 @@ export class SessionCommandController {
         const reason = String(error)
         throw new RemoteError('session/agent-busy', `prompt rejected: ${reason}`, { reason })
       }
+      await this.ctx.sessions.flush(agent.session)
       return { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+  }
+
+  /** Wake a recovered receipt in place, or acknowledge its existing attempt. */
+  private async confirmPrompt(agent: Agent, requestId: SessionRequestId): Promise<SessionPromptValue> {
+    const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find(message => requestIdOf(message) === requestId)
+    if (pending !== undefined && agent.status === 'idle') agent.followup(pending)
+    await this.ctx.sessions.flush(agent.session)
+    return { accepted: true }
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
