@@ -157,16 +157,44 @@ case "${1:-}" in
     exec node --import tsx/esm "$BIN" "$@"
     ;;
   update)
-    echo "${C1}[ahv update]${RESET} pulling latest từ $(git -C "$FORK" remote get-url origin)"
+    branch="$(git symbolic-ref --quiet --short HEAD)" || {
+      echo "ahv update: cần checkout một nhánh có upstream." >&2
+      exit 1
+    }
+    remote="$(git config --get "branch.$branch.remote")" || {
+      echo "ahv update: nhánh $branch chưa có upstream." >&2
+      exit 1
+    }
+    echo "${C1}[ahv update]${RESET} pulling latest từ $remote"
     # fetch --tags để git describe hiển thị đúng AHV tag (v0.2.0-p1 etc)
     # thay vì chỉ short SHA. Bot team pin theo tag.
     # A shallow clone (how install.sh creates it) has no tags in reach, so
     # `git describe` below would report a bare SHA as the version.
     if [ "$(git -C "$FORK" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-      git -C "$FORK" fetch origin --tags --force --depth=500
+      git -C "$FORK" fetch "$remote" --tags --force --depth=500
     else
-      git -C "$FORK" fetch origin --tags --force
+      git -C "$FORK" fetch "$remote" --tags --force
     fi
+    target="$(git rev-parse --verify '@{upstream}^{commit}')"
+    # Validate exactly the commit we will fast-forward to. A second fetch
+    # (including via git pull) could select a different, unchecked commit.
+    cli_manifest="$(git show "$target:apps/cli/package.json")"
+    root_manifest="$(git show "$target:package.json")"
+    node -e '
+      const { satisfies, validRange } = require("semver")
+      const ranges = new Set(process.argv.slice(1).map(text => JSON.parse(text).engines?.node))
+      ranges.delete(undefined)
+      for (const range of ranges) {
+        if (typeof range !== "string" || !range.trim() || !validRange(range)) {
+          console.error("ahv update: engines.node không hợp lệ ở bản đích.")
+          process.exit(1)
+        }
+        if (!satisfies(process.versions.node, range)) {
+          console.error(`ahv update: bản đích cần Node.js ${range}, hiện có ${process.version}. Cập nhật Node rồi chạy lại.`)
+          process.exit(1)
+        }
+      }
+    ' "$cli_manifest" "$root_manifest"
     # `pnpm install` rewrites pnpm-lock.yaml on every install, so without this
     # restore the very first update would find the tree dirty and refuse — for
     # good.
@@ -175,7 +203,7 @@ case "${1:-}" in
       echo "ahv update: source dirty tại $FORK, skip pull. Chạy 'git -C $FORK status' để xem." >&2
       exit 1
     fi
-    git -C "$FORK" pull --ff-only
+    git -C "$FORK" merge --ff-only "$target"
     # PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 bypass supply-chain policy cho fresh
     # plugin releases (<24h). AHV pin exact version qua workspace exclude,
     # rủi ro attack chain thấp; fresh plugin (dshmarket, @anweat/dsh-browser)
