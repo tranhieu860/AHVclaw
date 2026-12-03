@@ -1,51 +1,56 @@
-// AHV fork: `browserAuth: 'external'` for a loopback bind behind a login gate.
-import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { BrowserAuth } from '../src/browser-auth.ts'
-import { HostConnectionService } from '../src/rpc-host.ts'
+import WebServer from '@deepseek-ai/dsh-host-webserver'
+import { describe, expect, it } from 'vitest'
+import * as Connection from '../src/index.ts'
+import type { ConnectionConfig } from '../src/types.ts'
 
-async function service(browserAuth: BrowserAuth | undefined): Promise<{ ctx: Context; connection: () => HostConnectionService }> {
+async function withLoopback(
+  config: ConnectionConfig,
+  check: (ctx: Context, origin: string) => Promise<void>,
+): Promise<void> {
   const ctx = new Context()
-  const fiber = ctx.plugin((owner) => { new HostConnectionService(owner, [], browserAuth) })
-  await fiber.await()
-  return { ctx, connection: () => ctx.get('connection') as HostConnectionService }
+  try {
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    await ctx.plugin(Connection, config)
+    await check(ctx, ctx.webServer.getOrigin())
+  } finally {
+    await ctx.fiber.dispose()
+  }
 }
 
-const loopback = { method: 'GET', url: '/api/x', headers: { host: '127.0.0.1:3080' } }
-const foreign = { method: 'GET', url: '/api/x', headers: { host: 'evil.example:3080', origin: 'http://evil.example:3080' } }
-
 describe('external browser authentication', () => {
-  it('admits a trusted request without a session cookie', async () => {
-    const { connection } = await service(undefined)
-    const host = connection()
-    expect(host.admit(loopback as never)).toEqual({ peer: host.browserPeer })
+  it('serves the trusted loopback index and API without a cookie', async () => {
+    await withLoopback({ browserAuth: 'external' }, async (ctx, origin) => {
+      ctx.webServer.register({
+        kind: 'exact',
+        path: '/',
+        handler(_request, response, peer) {
+          response.end(peer?.principal.kind)
+        },
+      })
+      const headers = { host: new URL(origin).host }
+      expect(await (await fetch(origin)).text()).toBe('owner')
+      expect(ctx.connection.admit({ headers })).toMatchObject({ peer: { principal: { kind: 'owner' } } })
+      expect(ctx.connection.admit({
+        headers: { host: 'foreign.invalid', origin: 'http://foreign.invalid' },
+      })).toEqual({ rejection: 403 })
+      expect(ctx.connection.admit({
+        headers: { ...headers, origin: 'http://foreign.invalid' },
+      })).toEqual({ rejection: 403 })
+    })
   })
 
-  it('still applies the Host/Origin fence', async () => {
-    const { connection } = await service(undefined)
-    expect(connection().admit(foreign as never)).toEqual({ rejection: 403 })
+  it('refuses to exchange a launch token in external mode', async () => {
+    await withLoopback({ browserAuth: 'external' }, async (_ctx, origin) => {
+      const response = await fetch(new URL('/connect?token=fake', origin))
+      expect(response.status).toBe(401)
+      expect(await response.text()).toBe('unauthorized')
+    })
   })
 
-  it('serves the index and prints the clean URL', async () => {
-    const { connection } = await service(undefined)
-    expect(connection().authorizeIndex({ method: 'GET', url: '/', headers: loopback.headers } as never, {} as never)).toBe(true)
-    expect(connection().authenticatedUrl('http://127.0.0.1:3080/')).toBe('http://127.0.0.1:3080/')
-  })
-
-  it('refuses the launch-token exchange, which has no token to check', async () => {
-    const { connection } = await service(undefined)
-    const written: { status?: number; body?: string } = {}
-    const response = {
-      writeHead: (status: number) => { written.status = status },
-      end: (body: string) => { written.body = body },
-    }
-    connection().authorizeConnect({ method: 'GET', url: '/connect?token=x', headers: loopback.headers } as never, response as never)
-    expect(written).toEqual({ status: 401, body: 'unauthorized' })
-  })
-
-  it('token mode keeps refusing a request without a cookie', async () => {
-    const auth = { isAuthenticated: () => false, authenticateApi: () => undefined } as unknown as BrowserAuth
-    const { connection } = await service(auth)
-    expect(connection().admit(loopback as never)).toEqual({ rejection: 401 })
+  it('requires a credential in the default mode', async () => {
+    await withLoopback({}, async (ctx, origin) => {
+      expect(ctx.connection.admit({ headers: { host: new URL(origin).host } })).toEqual({ rejection: 401 })
+    })
   })
 })

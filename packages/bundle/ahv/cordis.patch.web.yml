@@ -111,6 +111,9 @@
     trustedHosts: !!js ctx.webStartup.trustedHosts
     browserAuth: !!js "process.env.AHV_WEB_AUTH === 'external' ? 'external' : 'token'"
 
+- id: authentication-token
+  disabled: !!js "process.env.AHV_WEB_AUTH === 'external'"
+
 # --- Extras web-app doesn't ship ---------------------------------------
 
 - insert:
