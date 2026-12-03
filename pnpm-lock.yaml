@@ -11,7 +11,7 @@ overrides:
   undici@^8: 8.12.4
   '@deepseek-ai/cosmokit': link:vendor/cosmokit
   '@deepseek-ai/schemastery': link:vendor/schemastery
-  '@linxin666/dsh-web-ui-all>@linxin666/dsh-client-ui-skin-center': 0.4.22
+  '@linxin666/dsh-client-ui-skin-center': 0.4.22
   playwright: 1.62.1
 
 packageExtensionsChecksum: sha256-syp8wQExjj9uq17fXloj5yTfP9eV50bAZji7UZrQ/jY=
@@ -24985,11 +24985,6 @@ packages:
     peerDependencies:
       react: ^18.2.0
 
-  '@linxin666/dsh-client-ui-skin-center@0.2.9':
-    resolution: {integrity: sha512-h+JrYzcHpzQXr23Y3KHn7ZxMXzf9NBRwwoX9S13/hiqFgbF72EoO2AYuQUbbcC61uU1zdFzlWkuzV6fNCkGlCQ==}
-    peerDependencies:
-      react: ^18.2.0
-
   '@linxin666/dsh-client-ui-skin-center@0.4.22':
     resolution: {integrity: sha512-WP6KYwcM6ELMmvVUXSNEzvACtzBeq0PxtOgcmXn7OEep9BSONQ4MxKJXsmGrVQkZ4YZ4UlqoUffm2RS8c58IKQ==}
     peerDependencies:
@@ -28747,9 +28742,6 @@ packages:
 
   jose@6.2.3:
     resolution: {integrity: sha512-YYVDInQKFJfR/xa3ojUTl8c2KoTwiL1R5Wg9YCydwH0x0B9grbzlg5HC7mMjCtUJjbQ/YnGEZIhI5tCgfTb4Hw==}
-
-  jpeg-js@0.4.4:
-    resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
 
   js-tokens@10.0.0:
     resolution: {integrity: sha512-lM/UBzQmfJRo9ABXbPWemivdCW8V2G8FHaHdypQaIy523snUjog0W71ayWXTjiR+ixeMyVHN2XcpnTd/liPg/Q==}
@@ -33790,13 +33782,6 @@ snapshots:
     dependencies:
       react: 18.3.1
 
-  '@linxin666/dsh-client-ui-skin-center@0.2.9(react@18.3.1)':
-    dependencies:
-      jpeg-js: 0.4.4
-      lightningcss: 1.33.0
-      react: 18.3.1
-      schemastery: 3.18.0
-
   '@linxin666/dsh-client-ui-skin-center@0.4.22(react@18.3.1)':
     dependencies:
       '@deepseek-ai/schemastery': link:vendor/schemastery
@@ -33851,8 +33836,9 @@ snapshots:
 
   '@linxin666/dsh-skins@0.2.9(react@18.3.1)':
     dependencies:
-      '@linxin666/dsh-client-ui-skin-center': 0.2.9(react@18.3.1)
+      '@linxin666/dsh-client-ui-skin-center': 0.4.22(react@18.3.1)
     transitivePeerDependencies:
+      - '@deepseek-ai/dsh'
       - react
 
   '@linxin666/dsh-ssh@0.2.9(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
@@ -37754,8 +37740,6 @@ snapshots:
   jiti@2.7.0: {}
 
   jose@6.2.3: {}
-
-  jpeg-js@0.4.4: {}
 
   js-tokens@10.0.0: {}
 
