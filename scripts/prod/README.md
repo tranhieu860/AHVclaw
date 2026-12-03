@@ -7,3 +7,9 @@ Retention keeps the newest numeric `vN.N.N` version found in regular release fil
 The three channel writers and `prune-releases.py` take an exclusive `flock` on the channel directory inode before reading or writing channel state. Shell writers pass their locked descriptor in `AHV_CHANNEL_LOCK_FD`; cleanup verifies that it refers to the same directory. External channel writers must use the same directory lock. Cleanup also stops when it detects externally changed channel bytes or replaced artifacts. This protocol requires Linux `flock` and Python's `fcntl`; it creates no lock file and releases automatically when a process exits.
 
 Run the temporary-directory checks with `python3 scripts/prod/tests/test-release-retention.py`. Run the selected behavioral mutants with `python3 scripts/prod/tests/test-release-retention-mutations.py`; they run copies of these scripts with fake build, git and curl commands and never publish. The test fixture redirects the release log into its temporary tree.
+
+## Private Node
+
+The wrapper uses the runnable, exact version pinned in `node-pin.json` from `$HOME/.ahv/node/v<version>/bin/node` and falls back silently to Node on `PATH`. Doctor reports whether the selected Node satisfies the installed engines. Before advancing a checkout with a target pin, `ahv update` requires either that private runtime or a PATH Node that satisfies the target engines.
+
+The installer provisions private Node only when PATH Node fails the target engines check. Provisioning requires `flock` and takes the bot updater's exclusive `$HOME/.ahv/node/.lock` for staging, SHA-256 verification, extraction, publication and staging cleanup. It downloads the pinned archive from `https://nodejs.org/dist/` and releases the lock before running pnpm. The installer preserves existing `v*` directories, including an unusable directory at the target version.

@@ -11,7 +11,7 @@
 #   AHV_REPO_URL=https://github.com/tranhieu860/AHVclaw.git
 #   AHV_BRANCH=master
 #
-# Yêu cầu: bash, git, Node.js theo engines.node của tag, ~3GB disk.
+# Yêu cầu: bash, git, ~3GB disk. Cần flock nếu phải cấp Node riêng.
 
 set -euo pipefail
 
@@ -50,13 +50,8 @@ command -v git >/dev/null 2>&1 || fail "Cần \`git\`. Cài: apt install git / b
 
 mkdir -p "$AHV_HOME"
 source_stage=""
-node_stage=""
 cleanup() {
   if [ -n "$source_stage" ]; then rm -rf -- "$source_stage"; fi
-  if [ -n "$node_stage" ]; then
-    rm -rf -- "$node_stage"
-    rmdir -- "$node_root" 2>/dev/null || true
-  fi
 }
 trap cleanup EXIT
 
@@ -128,11 +123,17 @@ print(version)
   node_dest="$node_root/v$version"
 fi
 
-system_node="$(command -v node || true)"
-if [ -n "$node_pin" ] && [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then
-  export PATH="$node_dest/bin:$PATH"
-elif [ -z "$system_node" ] || ! check_node "$system_node" ""; then
-  [ -n "$node_pin" ] || fail "Node trên PATH không đáp ứng bản đã chọn và bản này thiếu node-pin.json"
+ensure_private_pnpm() (
+  local runtime_bin="$1"
+  export PATH="$runtime_bin:$PATH"
+  if ! command -v pnpm >/dev/null 2>&1 && [ -x "$runtime_bin/corepack" ]; then
+    "$runtime_bin/corepack" enable --install-directory "$runtime_bin" pnpm \
+      || fail "Không tạo được pnpm shim cho Node riêng"
+  fi
+)
+
+provision_node() (
+  local platform filename sha node_stage=""
   case "$(uname -s):$(uname -m)" in
     Linux:x86_64) platform=linux-x64 ;;
     Linux:aarch64|Linux:arm64) platform=linux-arm64 ;;
@@ -148,36 +149,44 @@ if entry["file"] != sys.argv[2] or not isinstance(sha, str) or not re.fullmatch(
 print(sha)
 ' "$platform" "$filename" <<< "$node_pin")" || fail "Pin tải Node riêng không hợp lệ cho $platform"
 
-  # Stage alongside the final directory so publication uses a single rename.
+  command -v flock >/dev/null 2>&1 || fail "Cần flock để cấp Node riêng v$version an toàn"
+  if [ -L "$HOME/.ahv" ] || [ -L "$node_root" ] || [ -L "$node_root/.lock" ]; then
+    fail "Đường dẫn kho hoặc khóa Node riêng là symlink: $node_root"
+  fi
   mkdir -p "$node_root"
+  exec 9>>"$node_root/.lock"
+  flock -x 9 || fail "Không lấy được khóa Node riêng tại $node_root/.lock"
+  # Another installer may have published this version while we waited.
+  if [ ! -L "$node_dest" ] && [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then
+    ensure_private_pnpm "$node_dest/bin"
+    exit 0
+  fi
+  if [ -e "$node_dest" ] || [ -L "$node_dest" ]; then
+    fail "Node riêng hiện có không dùng được tại $node_dest. Chuyển thư mục này ra khỏi kho Node rồi chạy lại."
+  fi
+
+  # Cleanup runs before the subshell closes the locked descriptor.
+  trap 'if [ -n "$node_stage" ]; then rm -rf -- "$node_stage"; fi' EXIT
   node_stage="$(mktemp -d "$node_root/.node.XXXXXXXX")"
   log "Tải Node riêng v$version..."
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 2 \
+  curl -q -fsS --proto '=https' --connect-timeout 15 --retry 2 \
     -o "$node_stage/$filename" "https://nodejs.org/dist/v$version/$filename" \
     || fail "Tải Node riêng v$version thất bại"
-  printf '%s  %s\n' "$sha" "$node_stage/$filename" | sha256sum --check --status \
+  (cd "$node_stage" && printf '%s  %s\n' "$sha" "$filename" | sha256sum --check --status) \
     || fail "SHA-256 của Node riêng v$version không khớp node-pin.json"
   mkdir "$node_stage/runtime"
-  tar -xJf "$node_stage/$filename" -C "$node_stage/runtime" --strip-components=1 \
+  TAR_OPTIONS= tar -xJf "$node_stage/$filename" -C "$node_stage/runtime" --strip-components=1 \
     || fail "Không giải nén được Node riêng v$version"
   check_node "$node_stage/runtime/bin/node" "$version" || fail "Node riêng tải về không dùng được"
+  ensure_private_pnpm "$node_stage/runtime/bin"
 
-  # Competing installs can reuse a verified Node published while they downloaded.
-  (
-    flock -x 9 || exit 1
-    if [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then exit 0; fi
-    if [ -e "$node_dest" ] || [ -L "$node_dest" ]; then
-      mv -T -- "$node_dest" "$node_stage/previous" || exit 1
-    fi
-    if ! mv -T -- "$node_stage/runtime" "$node_dest"; then
-      if [ -e "$node_stage/previous" ] || [ -L "$node_stage/previous" ]; then
-        mv -T -- "$node_stage/previous" "$node_dest"
-      fi
-      exit 1
-    fi
-  ) 9<"$node_root" || fail "Không đặt được Node riêng tại $node_dest"
-  rm -rf -- "$node_stage"
-  node_stage=""
+  mv -T -- "$node_stage/runtime" "$node_dest" || fail "Không đặt được Node riêng tại $node_dest"
+)
+
+system_node="$(command -v node || true)"
+if [ -z "$system_node" ] || ! check_node "$system_node" ""; then
+  [ -n "$node_pin" ] || fail "Node trên PATH không đáp ứng bản đã chọn và bản này thiếu node-pin.json"
+  provision_node
   export PATH="$node_dest/bin:$PATH"
 fi
 
@@ -208,10 +217,6 @@ esac
 PNPM=(pnpm)
 if command -v corepack >/dev/null 2>&1; then
   PNPM=(corepack pnpm)
-  if ! command -v pnpm >/dev/null 2>&1 && [ -n "$node_pin" ] \
-    && [ "$(command -v corepack)" = "$node_dest/bin/corepack" ]; then
-    corepack enable --install-directory "$node_dest/bin" pnpm || fail "Không tạo được pnpm shim cho Node riêng"
-  fi
 fi
 PNPM_VERSION="$("${PNPM[@]}" --version)" || fail "Cần $PACKAGE_MANAGER. Cài: npm i -g $PACKAGE_MANAGER"
 wanted_pnpm="${PACKAGE_MANAGER#pnpm@}"
