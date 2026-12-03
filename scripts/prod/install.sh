@@ -39,6 +39,11 @@ log()  { printf '%s[ahv-install]%s %s\n' "$C1" "$RESET" "$*"; }
 warn() { printf '%s[ahv-install]%s %s\n' "$C2" "$RESET" "$*" >&2; }
 fail() { printf '%s[ahv-install] ERROR:%s %s\n' "$ERR" "$RESET" "$*" >&2; exit 1; }
 
+# A package wrapper passes the generation's tree, which can live in versions/.
+if [ "$mode" = update ] && [ "${AHV_CLI_TREE:-}" = "$2" ]; then
+  fail "Source đang do updater gói quản lý tại $2. Hãy nâng hoặc lùi bản qua updater."
+fi
+
 cat <<EOF
 
 ${C1}   █████╗ ██╗  ██╗██╗   ██╗${RESET}
@@ -69,12 +74,15 @@ PENDING="$AHV_HOME/.install-pending"
 
 path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
-# The package updater publishes a version from versions/ via src. A standalone
-# .current can survive that transition, so it alone cannot establish ownership.
+# A package generation owns the public dispatcher even when it retains the
+# older src checkout and standalone selector for readers.
 check_standalone_source() {
   local source
   if path_exists "$AHV_HOME/.cli-publication"; then
     fail "Updater gói đang có giao dịch tại $AHV_HOME. Hãy hoàn tất qua updater."
+  fi
+  if path_exists "$AHV_HOME/.package-current"; then
+    fail "Bản đang chạy do updater gói quản lý tại $AHV_HOME/.package-current. Hãy nâng hoặc lùi bản qua updater."
   fi
   if [ -L "$SRC" ]; then
     source="$(readlink -m -- "$SRC")" || fail "Không xác định được cây source tại $SRC"
