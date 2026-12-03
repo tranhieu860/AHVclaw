@@ -377,7 +377,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       try {
         const { events, eventState } = await reader.read()
         const snapshot = sessions.prepare(id, {
-          seed: events, eventState, inheritedEventCount: reader.inheritedEventCount,
+          seed: [...events], eventState, inheritedEventCount: reader.inheritedEventCount,
           meta: structuredClone(reader.header),
         })
         checkedDirectory = workingDirectory.get(snapshot)
