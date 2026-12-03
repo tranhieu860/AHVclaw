@@ -238,6 +238,8 @@ declare module './types.ts' {
    * cancel leaves it parked. A wake submitted while already idle always opens
    * its turn boundary, even when its message is cleared before the driver
    * claims ([driver wake convergence](../../agent-loop/src/agent.ts)).
+   * Resending the exact already-pending request message can wake the driver
+   * while keeping the message's original queue position.
    * @param message - identified content and the source that supplied it.
    * @param target - the preferred next-turn or next-step inbox boundary.
    * @param wakeup - whether delivery may wake the driver.

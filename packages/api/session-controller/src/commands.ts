@@ -419,8 +419,11 @@ export class SessionCommandController {
 
   /** Wake a recovered receipt in place, or acknowledge its existing attempt. */
   private async confirmPrompt(agent: Agent, requestId: SessionRequestId): Promise<SessionPromptValue> {
-    const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find(message => requestIdOf(message) === requestId)
-    if (pending !== undefined && agent.status === 'idle') agent.followup(pending)
+    if (agent.status === 'idle') {
+      const queued = agent.inbox.nextTurn.find(message => requestIdOf(message) === requestId)
+      const pending = queued ?? agent.inbox.nextStep.find(message => requestIdOf(message) === requestId)
+      if (pending !== undefined) agent.send(pending, queued === undefined ? 'next-step' : 'next-turn', true)
+    }
     await this.ctx.sessions.flush(agent.session)
     return { accepted: true }
   }
