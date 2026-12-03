@@ -16,7 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
-import { installModelSelection, requestReceipt } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, interruptedToolOutcome, requestReceipt } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -382,12 +382,20 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   if (approvalPolicy !== undefined && approval?.overrideOf(agent.session) !== approvalPolicy) {
     setApprovalPolicy(agent.session, approvalPolicy)
   }
-  const readReceipt = async () => {
-    if (requestId === undefined) return undefined
+  const readState = async () => {
+    if (requestId === undefined && config.sessionId === undefined) return {}
     const query = ctx.get('sessionQuery')
     if (query === undefined) throw new Error('headless --request-id requires Session history reads')
     using observation = await query.observeSession(sessionId, { projectionMode: 'none' })
-    return requestReceipt(observation.events, observation.inheritedEventCount, requestId)
+    if (requestId === undefined) {
+      return { uncertainty: interruptedToolOutcome(observation.events, observation.inheritedEventCount) }
+    }
+    let receipt = requestReceipt(observation.events, observation.inheritedEventCount, requestId)
+    if (receipt?.attempt !== undefined && observation.events.some(event => event.type === 'subagent/catalog' && event.seq >= observation.inheritedEventCount)) {
+      const { delegatedRequestReceipt } = await import('@deepseek-ai/dsh-subagent')
+      receipt = delegatedRequestReceipt(observation.events, observation.inheritedEventCount, requestId)
+    }
+    return { receipt, uncertainty: interruptedToolOutcome(receipt?.attempt ?? []) }
   }
   if (requestId !== undefined) await sessions.flush(agent.session)
   const firstSeq = agent.session.seq
@@ -416,7 +424,14 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   })
   try {
     try {
-      const receipt = await readReceipt()
+      const { receipt, uncertainty } = await readState()
+      if (uncertainty !== undefined) {
+        await sessions.flush(agent.session)
+        projection?.finish('', uncertainty.data.reason)
+        io.stderr.write('dsh: TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.\n')
+        io.exit(1)
+        return
+      }
       const terminal = receipt?.attempt?.at(-1)
       if (terminal?.type !== 'turn/end' || terminal.data.reason.kind === 'interrupted') {
         const source = { kind: 'user' as const, ...(requestId === undefined ? {} : { rpcId: requestId }) }
@@ -443,7 +458,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
       outcome.started = false
       outcome.text = ''
       outcome.reason = undefined
-      for (const event of (await readReceipt())?.attempt ?? []) summarize(outcome, event)
+      for (const event of (await readState()).receipt?.attempt ?? []) summarize(outcome, event)
     }
     if (projection === undefined) io.stdout.write(outcome.text + '\n')
     else projection.finish(outcome.text, outcome.reason)

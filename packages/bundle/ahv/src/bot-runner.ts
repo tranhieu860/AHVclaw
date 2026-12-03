@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { installModelSelection, requestReceipt, type Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, interruptedToolOutcome, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -25,7 +25,7 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import type {} from '@deepseek-ai/dsh-subagent'
+import { delegatedRequestReceipt } from '@deepseek-ai/dsh-subagent'
 import { SessionGenerationConflictError } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-working-directory'
 
@@ -445,13 +445,34 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         && failure !== undefined && event.seq >= failure.atSeq) failure = undefined
     })
     await agent.whenIdle()
-    const readReceipt = async () => {
-      if (config.requestId == null) return undefined
-      await using reader = await persistence.open(agent.id, 'read')
-      const { events } = await reader.read()
-      return requestReceipt(events, reader.inheritedEventCount, config.requestId)
+    const readState = async () => {
+      if (config.requestId == null && !resumed) return {}
+      const reader = await persistence.open(agent.id, 'read')
+      try {
+        const { events } = await reader.read()
+        const receipt = config.requestId == null ? undefined
+          : delegatedRequestReceipt(events, reader.inheritedEventCount, config.requestId)
+        const uncertainty = config.requestId == null
+          ? interruptedToolOutcome(events, reader.inheritedEventCount)
+          : interruptedToolOutcome(receipt?.attempt ?? [])
+        return { receipt, uncertainty }
+      } finally {
+        await reader.close()
+      }
     }
-    const receipt = await readReceipt()
+    const { receipt, uncertainty } = await readState()
+    if (uncertainty !== undefined) {
+      await sessions.flush(agent.session)
+      const message = 'TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.'
+      if (config.output === 'jsonl') {
+        emit(io, { type: 'turn_end', reason: 'stopped', usage: { input_tokens: 0, output_tokens: 0 } })
+        emit(io, { type: 'error', code: 'tool_error', terminal: true, retry_after_sec: 0, message })
+      } else {
+        io.stderr.write(message + '\n')
+      }
+      io.exit(1)
+      return
+    }
     const terminal = receipt?.attempt?.at(-1)
     if (terminal?.type !== 'turn/end' || terminal.data.reason.kind === 'interrupted') {
       const queued = receipt === undefined ? undefined
@@ -475,7 +496,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       turnState.assistantFinals.length = 0
       translateState.inputTokens = 0
       translateState.outputTokens = 0
-      for (const event of (await readReceipt())?.attempt ?? []) {
+      for (const event of (await readState()).receipt?.attempt ?? []) {
         if (event.type === 'assistant/message' || event.type === 'turn/end') observe(event)
       }
     }

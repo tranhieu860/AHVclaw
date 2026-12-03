@@ -11,7 +11,8 @@ import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
+import { interruptedToolOutcome, requestReceipt } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions, CreateAgentOptions, ModelSelection, SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
@@ -645,20 +646,14 @@ export class SubagentManager {
    * @param childId - durable continuable subagent session id.
    * @param content - model-visible prompt blocks.
    * @param options - inbox destination, durable attribution, and cancellation before acceptance.
-   * @returns the accepted durable message id.
+   * @returns the durable message id, including for a repeat of an accepted request.
    */
   async deliverPrompt(
     childId: SessionId,
     content: ContentBlock[],
     options: Pick<ChildDeliveryOptions, 'delivery' | 'source' | 'signal'>,
   ): Promise<MessageId> {
-    options.signal.throwIfAborted()
-    let root = this.resident.get(childId)?.root
-    if (root === undefined) {
-      using source = await this.observeContinuation(childId, options.signal)
-      ;({ root } = await this.resolveCreationAncestry(source, options.signal))
-    }
-    return this.deliverToMember(root, childId, content, options)
+    return this.deliverToMember(undefined, childId, content, options)
   }
 
   /**
@@ -1369,12 +1364,40 @@ export class SubagentManager {
 
   /** Serialize target restoration and inbox admission; closure is awaited outside the lock. */
   private async deliverToMember(
-    root: Agent, childId: SessionId, content: ContentBlock[], options: ChildDeliveryOptions,
+    callerRoot: Agent | undefined, childId: SessionId, content: ContentBlock[], options: ChildDeliveryOptions,
   ): Promise<MessageId> {
+    const requestId = 'rpcId' in options.source && typeof options.source.rpcId === 'string'
+      ? options.source.rpcId : undefined
     while (true) {
-      this.assertAdmitting(root)
+      if (callerRoot !== undefined) this.assertAdmitting(callerRoot)
       options.signal.throwIfAborted()
       const result = await this.locks.run(childId, async () => {
+        options.signal.throwIfAborted()
+        const activation = this.resident.get(childId)
+        let root = callerRoot ?? activation?.root
+        let prior: SessionRequestReceipt | undefined
+        if (root === undefined) {
+          using source = await this.observeContinuation(childId, options.signal)
+          options.signal.throwIfAborted()
+          prior = requestId === undefined || source.header.origin !== 'subagent' || source.persistedEventCount === undefined
+            ? undefined
+            : requestReceipt(source.events.slice(0, source.persistedEventCount), source.inheritedEventCount, requestId)
+          if (prior !== undefined && prior.pending === undefined && !prior.active) {
+            const terminal = prior.attempt?.at(-1)
+            if (terminal?.type !== 'turn/end' || terminal.data.reason.kind !== 'interrupted'
+              || interruptedToolOutcome(prior.attempt ?? []) !== undefined) return { messageId: prior.message.id }
+          }
+          try {
+            ;({ root } = await this.resolveCreationAncestry(source, options.signal))
+          } catch (error: unknown) {
+            // The caller can recover the admission before the root is available to run it.
+            if (prior !== undefined && error instanceof SubagentError && error.code === 'CONTINUATION_UNAVAILABLE') {
+              return { messageId: prior.message.id }
+            }
+            throw error
+          }
+        }
+        this.assertAdmitting(root)
         if (childId === root.id) {
           if (contentHasImage(content)) await this.assertImageCapable(root, options.signal)
           options.signal.throwIfAborted()
@@ -1385,18 +1408,38 @@ export class SubagentManager {
           options.onAccepted?.()
           return { messageId: message.id }
         }
-        const activation = this.resident.get(childId)
+        if (activation !== undefined && activation.root !== root) {
+          throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
+        }
+        if (activation?.closing !== undefined) return { closing: activation.closing }
+        if (activation !== undefined && requestId !== undefined) {
+          using source = await this.requireSessionQuery().observeSession(childId, { signal: options.signal, projectionMode: 'none' })
+          prior = requestReceipt(source.events, source.inheritedEventCount, requestId)
+          if (activation.closing !== undefined) return { closing: activation.closing }
+        }
+        const target = activation ?? await this.restoreTarget(root, childId, options.signal)
+        const { handle: { agent } } = requireLocalActivation(target)
+        if (prior !== undefined) {
+          const id = prior.message.id
+          const queued = agent.inbox.nextTurn.find(message => message.id === id)
+          const pending = queued ?? agent.inbox.nextStep.find(message => message.id === id)
+          if (pending !== undefined && agent.status === 'idle') {
+            agent.send(pending, queued === undefined ? 'next-step' : 'next-turn', true)
+            this.wake(target)
+          }
+          if (activation === undefined) this.accept(target)
+          await agent.ctx.sessions.flush(agent.session)
+          return { messageId: id }
+        }
+        let messageId: MessageId
         if (activation === undefined) {
-          const restored = await this.restoreTarget(root, childId, options.signal)
-          return { messageId: await this.submitMaterialized(restored, content, options, root) }
+          messageId = await this.submitMaterialized(target, content, options, root)
+        } else {
+          if (contentHasImage(content)) await this.assertImageCapable(agent, options.signal)
+          if (target.closing !== undefined) return { closing: target.closing }
+          messageId = this.submitAdmitted(target, content, options, root)
         }
-        if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
-        requireLocalActivation(activation)
-        if (activation.closing === undefined && contentHasImage(content)) {
-          await this.assertImageCapable(requireLocalActivation(activation).handle.agent, options.signal)
-        }
-        if (activation.closing !== undefined) return { closing: activation.closing }
-        const messageId = this.submitAdmitted(activation, content, options, root)
+        if (callerRoot === undefined) await agent.ctx.sessions.flush(agent.session)
         return { messageId }
       })
       if ('messageId' in result) return result.messageId

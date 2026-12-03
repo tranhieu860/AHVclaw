@@ -78,6 +78,7 @@ import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
 
 export type {} from './catalog.ts'
+export { delegatedRequestReceipt } from './request-receipt.ts'
 export type {} from './projection.ts'
 export * from './out-of-process.ts'
 export { AssistantOutputFold, finalAssistantOutput } from './assistant-output.ts'
@@ -473,8 +474,10 @@ export class SubagentRuntime extends TypertRemoteService {
    * live subagent tree root, retaining the caller-minted request identity and
    * validated browser zone on the accepted message. Success identifies the
    * message the child's inbox accepted; later execution is independent of this
-   * call. Queue delivery targets a later turn; steer delivery targets the
-   * nearest step and retains the Agent loop's best-effort fallback semantics.
+   * call. Success follows storage confirmation and a repeated request id on
+   * the same child returns its original message id. Queue delivery targets a
+   * later turn. Steer targets the nearest step with the Agent loop's
+   * best-effort fallback semantics.
    * Image parts are admitted and persisted through the attachment store
    * before delivery, and the child's model must accept image input.
    * Cold resume at capacity rejects with `subagent/delivery-unavailable`.

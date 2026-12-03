@@ -160,6 +160,11 @@ async function runGroup(
     throwSchedulerFailure()
     switch (prepared.kind) {
       case 'dispatch': {
+        if (callSeqs[index] !== undefined && prepared.exec.agent !== undefined) {
+          const { agent } = prepared.exec
+          await agent.ctx.sessions.flush(agent.session)
+          throwSchedulerFailure()
+        }
         const promise = pipeline.dispatch(prepared.exec).then(
           (outcome) => {
             slots[index] = { ...outcome, exec: prepared.exec }

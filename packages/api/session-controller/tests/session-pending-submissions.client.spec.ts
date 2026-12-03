@@ -122,7 +122,7 @@ describe('beginSubmission', () => {
     { mode: 'queue', running: true, target: 'next-turn', placement: 'queued' },
   ] as const) {
     for (const path of ['projection', 'durable event'] as const) {
-      it(`accepts a ${placement} prompt once the Inbox holds it, ahead of the Host receipt (${path})`, async ({ mock, start }) => {
+      it(`shows a ${placement} prompt while it waits for the Host receipt (${path})`, async ({ mock, start }) => {
         const onEngaged = vi.fn()
         const session = await sessionBench(mock, start, SID, { onEngaged })
         await session.open()
@@ -156,7 +156,7 @@ describe('beginSubmission', () => {
           ...running ? {} : { awaitingFirstTurn: true },
         })
         expect(onEngaged).toHaveBeenCalledOnce()
-        expect(onAccept).toHaveBeenCalledOnce()
+        expect(onAccept).not.toHaveBeenCalled()
         receipt.resolve({ ok: true, value: { accepted: true } })
         expect((await inFlight).ok).toBe(true)
         expect(session.getSnapshot().pendingSubmissions).toHaveLength(1)
@@ -170,8 +170,9 @@ describe('beginSubmission', () => {
     const session = await sessionBench(mock, start, SID)
     await session.open()
     const retirements: PendingSubmissionRetirement[] = []
+    const onAccept = vi.fn()
     const handle = session.beginSubmission({
-      mode: 'queue', text: '先到', attachments: [], onRetire: retirement => retirements.push(retirement),
+      mode: 'queue', text: '先到', attachments: [], onAccept, onRetire: retirement => retirements.push(retirement),
     })
     const receipt = Promise.withResolvers<{ ok: true; value: { accepted: true } }>()
     mock.remote.session.prompt.mockImplementationOnce(() => receipt.promise)
@@ -179,8 +180,10 @@ describe('beginSubmission', () => {
     await pushEvent(mock, promptEvent(SessionSeq(0), handle.requestId))
     await settleFrames()
     expect(retirements).toEqual([{ reason: 'observed', attachments: [] }])
+    expect(onAccept).not.toHaveBeenCalled()
     receipt.resolve({ ok: true, value: { accepted: true } })
     expect((await inFlight).ok).toBe(true)
+    expect(onAccept).toHaveBeenCalledOnce()
     expect(session.getSnapshot().pendingSubmissions).toEqual([])
   })
 

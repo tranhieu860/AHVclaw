@@ -127,7 +127,7 @@ export class Session implements SessionFace {
   private address: SubagentAddress | undefined
   /**
    * Sticky send marker, private input of the composerPhase derivation: set
-   * when the Host accepts a prompt, never reset — the blank → engaging edge of
+   * when the Host shows a prompt, never reset — the blank → engaging edge of
    * the phase machine (see ComposerPhase).
    */
   private promptAttempted = false
@@ -140,8 +140,8 @@ export class Session implements SessionFace {
   private lastAgentError: string | null = null
   /** Local submission echoes, insertion-ordered, including those the Host has not accepted yet. */
   private pendingSubmissions: readonly PendingSubmission[] = []
-  /** The accepted echoes, published as SessionSnapshot.pendingSubmissions; rebuilt when one is accepted or removed. */
-  private acceptedSubmissions: readonly PendingSubmission[] = []
+  /** The echoes currently published as SessionSnapshot.pendingSubmissions. */
+  private visibleSubmissions: readonly PendingSubmission[] = []
   /** Per-echo settlement state; `retiring` latches the first observation so a
    *  Inbox projection and its durable event cannot both retire one echo. */
   private readonly submissionSettlements = new Map<SessionRequestId, {
@@ -155,9 +155,9 @@ export class Session implements SessionFace {
     }
     /** Durable admission may precede the Inbox projection acknowledging its claim. */
     admitted?: readonly (ImageAttachmentRef | FileAttachmentRef)[]
-    /** Whether the Host accepted the prompt; the echo is published only from then on. */
-    accepted: boolean
-    readonly onAccept?: (() => void) | undefined
+    /** Whether a Host event or receipt made the echo visible. */
+    visible: boolean
+    onAccept?: (() => void) | undefined
     readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined
     retiring: boolean
   }>()
@@ -235,9 +235,8 @@ export class Session implements SessionFace {
 
   /**
    * Register one local submission echo (see the ISession declaration). The
-   * echo reconciles against Host events from now on, but it enters the
-   * snapshot only once the prompt receipt or an Inbox row carrying its
-   * request id shows that the Host accepted it.
+   * echo reconciles against Host events from now on. A receipt or Inbox row
+   * can make the echo visible. Only the receipt confirms durable acceptance.
    * @param input - echo content and the optional settlement callback.
    * @returns the minted identity for {@link prompt} plus the pre-prompt abandon path.
    */
@@ -252,7 +251,7 @@ export class Session implements SessionFace {
       attachments: input.attachments,
     }]
     this.submissionSettlements.set(requestId, {
-      placement, accepted: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
+      placement, visible: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
     })
     return { requestId, abandon: () => { this.retireFailedSubmission(requestId) } }
   }
@@ -279,6 +278,7 @@ export class Session implements SessionFace {
     // Before the first await, so a turn observed ahead of the receipt clears it.
     const firstPrompt = this.blankBit && !this.firstPromptPendingTurn
     if (firstPrompt) this.firstPromptPendingTurn = true
+    const submission = requestId === undefined ? undefined : this.submissionSettlements.get(requestId)
     let result: RemoteResult<{ accepted: true }>
     if (this.address === undefined) {
       const clientTimeZone = resolvedClientTimeZone()
@@ -319,30 +319,29 @@ export class Session implements SessionFace {
       this.notifier.markDirty()
       return result
     }
-    this.acceptPrompt(requestId)
+    this.showPrompt(requestId)
+    const onAccept = submission?.onAccept
+    if (submission !== undefined) submission.onAccept = undefined
+    onAccept?.()
     return result
   }
 
   /**
-   * Apply the Host's acceptance of one prompt: publish its echo, move a blank
-   * Session to engaging, and tell the submitter. The prompt receipt and an
-   * Inbox row carrying the prompt's request id both prove acceptance.
-   * Whichever arrives first publishes the echo; a later proof for an echo
-   * still pending changes nothing.
+   * Publish the echo and move a blank Session to engaging as soon as the
+   * Host shows the message. Live history can arrive before durable acceptance.
    * @param requestId - identity from {@link beginSubmission}; absent for a prompt sent without an echo.
    */
-  private acceptPrompt(requestId: SessionRequestId | undefined): void {
+  private showPrompt(requestId: SessionRequestId | undefined): void {
     const settlement = requestId === undefined ? undefined : this.submissionSettlements.get(requestId)
-    if (settlement?.accepted === true) return
+    if (settlement?.visible === true) return
     if (settlement !== undefined) {
-      settlement.accepted = true
-      this.refreshAcceptedSubmissions()
+      settlement.visible = true
+      this.refreshVisibleSubmissions()
     }
     this.promptAttempted = true
     this.blankBit = false
     this.notifier.markDirty()
     this.options.onEngaged?.(this)
-    settlement?.onAccept?.()
   }
 
   /**
@@ -903,7 +902,7 @@ export class Session implements SessionFace {
     return awaitingFirstTurn !== this.firstPromptPendingTurn
   }
 
-  /** Observe durable acceptance even when insertion and claim share one projection notification. */
+  /** Reconcile the echo against history while the prompt receipt is pending. */
   private observeSubmissionEvent(event: SessionEventLike): void {
     if (this.submissionSettlements.size === 0) return
     if (event.type === 'agent/inbox/spliced') {
@@ -942,11 +941,11 @@ export class Session implements SessionFace {
       if (source.kind !== 'user' || !('rpcId' in source)) continue
       const settlement = this.submissionSettlements.get(source.rpcId)
       if (settlement === undefined || settlement.retiring || (settlement.receipt?.seq ?? -1) > seq) continue
-      // Either proof accepts a prompt; an Inbox row can reach the Client before the prompt receipt. Later splices
+      // An Inbox row can reach the Client before the prompt receipt. Later splices
       // move the recorded position, so a canceled splice that removes the row retires its echo, queued ones
       // included; a queued echo otherwise leaves once the queue dock renders its row or its message is admitted.
       settlement.receipt = { target, seq, index: start + index, attachments: attachmentRefsIn(message.content) }
-      this.acceptPrompt(source.rpcId)
+      this.showPrompt(source.rpcId)
     }
   }
 
@@ -1012,9 +1011,9 @@ export class Session implements SessionFace {
     this.finishSubmission(requestId, { reason: 'failed' })
   }
 
-  private refreshAcceptedSubmissions(): void {
-    this.acceptedSubmissions = this.pendingSubmissions
-      .filter(echo => this.submissionSettlements.get(echo.requestId)?.accepted === true)
+  private refreshVisibleSubmissions(): void {
+    this.visibleSubmissions = this.pendingSubmissions
+      .filter(echo => this.submissionSettlements.get(echo.requestId)?.visible === true)
   }
 
   /** Single removal point: drop the echo, publish, then notify the owner. */
@@ -1024,7 +1023,7 @@ export class Session implements SessionFace {
     if (settlement === undefined) return
     this.submissionSettlements.delete(requestId)
     this.pendingSubmissions = this.pendingSubmissions.filter(echo => echo.requestId !== requestId)
-    if (settlement.accepted) this.refreshAcceptedSubmissions()
+    if (settlement.visible) this.refreshVisibleSubmissions()
     this.notifier.markDirty()
     settlement.onRetire?.(retirement)
   }
@@ -1047,7 +1046,7 @@ export class Session implements SessionFace {
     const identity = this.projections.values().subagent
     return {
       sessionId: this.sessionId,
-      pendingSubmissions: this.acceptedSubmissions,
+      pendingSubmissions: this.visibleSubmissions,
       running: this.running,
       subagent: this.address === undefined
         ? null

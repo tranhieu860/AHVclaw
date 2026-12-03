@@ -22,7 +22,7 @@ import type {
   ModelSelection,
   ModelSelectionProjectionState,
 } from '@deepseek-ai/dsh-agent'
-import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { interruptedToolOutcome, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { interruptedTurnClosers, SessionLogOffset, SessionPreparation } from '@deepseek-ai/dsh-session'
 import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
@@ -166,6 +166,7 @@ interface AgentInitializationOptions {
   readonly session: Session
   readonly agentOptions: AgentOptions
   readonly source: SessionStartSource
+  readonly restoreInterrupted?: boolean
   readonly stored?: StoredSession | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
@@ -628,7 +629,7 @@ export class AgentLoop extends Service implements AgentFactory {
           agent.ctx.sessions.announce(session)
           assertLive()
           // Writes are open after announce; a fresh Session holds no interrupted claim.
-          agent.inbox.restoreInterrupted()
+          if (options.restoreInterrupted !== false) agent.inbox.restoreInterrupted()
           assertLive()
           const setupCommit = await raceAbort(setup?.(agent.ctx, agent), abort.signal, id)
           assertLive()
@@ -791,6 +792,7 @@ export class AgentLoop extends Service implements AgentFactory {
       let handle: SessionHandle | undefined
       let stored: StoredSession | undefined
       let preparation: SessionPreparation | undefined
+      let restoreInterrupted = true
       try {
         try {
           // Taking write ownership FIRST excludes a concurrent resume of the
@@ -810,8 +812,10 @@ export class AgentLoop extends Service implements AgentFactory {
           const persisted = coldRead.events
           const closers = interruptedTurnClosers(persisted)
           if (closers.length > 0) await handle.append(closers)
+          const seed = [...persisted, ...closers]
+          restoreInterrupted = interruptedToolOutcome(seed, handle.inheritedEventCount) === undefined
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(id, {
-            seed: [...persisted, ...closers],
+            seed,
             meta: structuredClone(handle.header),
             inheritedEventCount: handle.inheritedEventCount,
             eventState: coldRead.eventState,
@@ -832,6 +836,7 @@ export class AgentLoop extends Service implements AgentFactory {
           setup: options.setup,
           signal: options.signal,
           source: 'resume',
+          restoreInterrupted,
         })
       } finally {
         preparation?.[Symbol.dispose]()

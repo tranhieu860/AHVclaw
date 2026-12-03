@@ -756,7 +756,7 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
-  it('reports success once the Session accepts the prompt, ahead of a receipt that later fails', async () => {
+  it('keeps sending pending until the Host receipt completes', async () => {
     const b = await echoBench()
     try {
       const session = b.runtime.sessions.binding('s1')!.session
@@ -764,19 +764,38 @@ describe('sendSession submission echo', () => {
       b.prompt.mockImplementationOnce(() => receipt.promise)
       const accept = vi.fn()
       const sending = b.root.sendSession(session, '收件箱先到', [], 'queue', undefined, accept)
-      const echo = await b.begun
+      const completed = vi.fn()
+      void sending.then(completed)
+      await b.begun
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
-      echo.onAccept?.()
-      // The composer settles inside the Session's acceptance, before the echo renders.
-      expect(accept).toHaveBeenCalledOnce()
+      b.retire.onRetire?.({ reason: 'observed', attachments: [] })
+      await Promise.resolve()
+      expect(accept).not.toHaveBeenCalled()
+      expect(completed).not.toHaveBeenCalled()
+      receipt.resolve({ ok: true, value: { accepted: true } })
       await expect(sending).resolves.toEqual({ kind: 'success' })
-      // The Host already holds the message, so a receipt lost afterwards changes nothing.
-      receipt.reject(new Error('connection closed after the Host accepted the prompt'))
-      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(accept).toHaveBeenCalledOnce()
     } finally {
       b.restore()
     }
     await b.runtime.dispose()
+  })
+
+  it('reuses the unchanged draft identity after losing the Host receipt', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      vi.mocked(session.prompt).mockResolvedValueOnce({
+        ok: false, error: new RemoteError('gateway/internal', 'connection reset', {}),
+      })
+      await expect(b.root.sendSession(session, 'same draft', [], 'queue')).resolves.toEqual({ kind: 'error' })
+      await expect(b.root.sendSession(session, 'same draft', [], 'queue')).resolves.toEqual({ kind: 'success' })
+      expect(b.beginSubmission).toHaveBeenCalledOnce()
+      expect(b.prompt.mock.calls.map(call => call[3])).toEqual(['req-echo', 'req-echo'])
+    } finally {
+      b.restore()
+      await b.runtime.dispose()
+    }
   })
 
   it('sends an uploaded image draft by its receipt and holds a send while it uploads', async () => {

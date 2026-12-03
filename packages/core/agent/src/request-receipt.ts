@@ -1,4 +1,5 @@
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
+import { TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {} from './runtime-types.ts'
 
@@ -12,6 +13,10 @@ export interface SessionRequestReceipt {
   readonly message: UserMessage
   /** Last settled attempt, including its answer, on this specific Session. */
   readonly attempt: readonly SessionEvent[] | undefined
+  /** Where the original message is parked, if it is still queued. */
+  readonly pending: 'next-turn' | 'next-step' | undefined
+  /** The original message belongs to an open turn. */
+  readonly active: boolean
 }
 
 /**
@@ -23,7 +28,12 @@ export function requestReceipt(
   events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, requestId: string,
 ): SessionRequestReceipt | undefined {
   const queues: Record<'next-turn' | 'next-step', UserMessage[]> = { 'next-turn': [], 'next-step': [] }
+  const inherited = new Set<MessageId>()
   let message: UserMessage | undefined
+  const identify = (input: UserMessage, own: boolean): void => {
+    if (!own) inherited.add(input.id)
+    else if (!inherited.has(input.id) && requestIdOf(input) === requestId) message ??= input
+  }
   let attempt: readonly SessionEvent[] | undefined
   let start: number | undefined
   let claimed = false
@@ -37,18 +47,16 @@ export function requestReceipt(
       case 'agent/inbox/spliced': {
         const { target, start: index, removedCount, inserted, outcome } = event.data
         const removed = queues[target].splice(index, removedCount ?? 0, ...inserted)
+        for (const input of inserted) identify(input, own)
         if (!own) break
-        message ??= inserted.find(input => requestIdOf(input) === requestId)
         if (message !== undefined && outcome !== 'canceled' && removed.some(input => input.id === message?.id)) {
           claimed = true
         }
         break
       }
       case 'user/message':
-        if (own && requestIdOf(event.data) === requestId) {
-          message ??= event.data
-          claimed ||= event.data.id === message.id
-        }
+        identify(event.data, own)
+        if (own) claimed ||= event.data.id === message?.id
         break
       case 'turn/end':
         if (own && claimed && start !== undefined) attempt = events.slice(start, event.seq + 1)
@@ -57,5 +65,28 @@ export function requestReceipt(
         break
     }
   }
-  return message === undefined ? undefined : { message, attempt }
+  if (message === undefined) return undefined
+  const id = message.id
+  const pending = (['next-turn', 'next-step'] as const).find(target => queues[target].some(input => input.id === id))
+  return { message, attempt, pending, active: start !== undefined && claimed }
+}
+
+/**
+ * Find an interrupted turn whose recorded tool call lacks a confirmed outcome.
+ * @param events - an attempt or a Session log.
+ * @param inheritedEventCount - first event owned by the Session.
+ * @returns the turn's terminal, if the caller must surface uncertainty before proceeding.
+ */
+export function interruptedToolOutcome(
+  events: readonly SessionEvent[], inheritedEventCount = 0,
+): SessionEvent<'turn/end'> | undefined {
+  const end = events.findLastIndex(event => event.type === 'turn/end')
+  const terminal = events[end]
+  if (terminal?.type !== 'turn/end' || terminal.seq < inheritedEventCount
+    || terminal.data.reason.kind !== 'interrupted') return undefined
+  for (let index = end - 1; index >= 0; index--) {
+    const event = events[index]
+    if (event === undefined || event.seq < inheritedEventCount || event.type === 'turn/start') break
+    if (event.type === 'tool/result' && event.data.error?.code === TOOL_OUTCOME_UNKNOWN) return terminal
+  }
 }

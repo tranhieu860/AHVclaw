@@ -37,8 +37,7 @@ export interface BeginSubmissionInput {
   /** Ordered image previews and durable file metadata matching the upcoming prompt attachments. */
   readonly attachments: readonly PendingSubmissionAttachment[]
   /**
-   * Called once when the Host accepted the prompt, in the same update that
-   * publishes the echo, whether the receipt or an Inbox row showed it first.
+   * Called when the Host receipt confirms that the prompt is durably accepted.
    */
   readonly onAccept?: () => void
   /** Settlement callback fired exactly once when the echo retires. */

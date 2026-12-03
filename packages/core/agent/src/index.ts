@@ -689,4 +689,5 @@ export class AgentRegistry extends Service {
 
 export default AgentRegistry
 
-export { requestIdOf, requestReceipt } from './request-receipt.ts'
+export type { SessionRequestReceipt } from './request-receipt.ts'
+export { interruptedToolOutcome, requestIdOf, requestReceipt } from './request-receipt.ts'

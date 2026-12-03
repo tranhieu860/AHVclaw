@@ -14,7 +14,7 @@ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 // error, so scope resolution goes through the sessions service (scopeOf
 // method) instead of the standalone helper.
 import type {
-  ISessions, PendingSubmissionRetirement, SessionFace,
+  ISessions, PendingSubmissionRetirement, SessionFace, SubmissionHandle,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-file-upload/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -152,6 +152,14 @@ export class UnsupportedImageMediaTypeError extends Error {
 /** Upload concurrency while the Host sends no limit; the value the Client used before the field moved to the Host. */
 const ABSENT_UPLOAD_LIMIT = 2
 
+interface UnconfirmedPrompt {
+  readonly text: string
+  readonly mode: InputSubmitMode
+  readonly attachmentIds: readonly DraftAttachmentId[]
+  readonly submission: SubmissionHandle
+  readonly ownership: { accepted: boolean; retirement?: PendingSubmissionRetirement }
+}
+
 /** Scope-addressed conversation service (root singleton, provided as `conversation`). */
 export class ConversationController extends Service implements IConversation {
   /** The per-session input machine registry (SessionInputResolver face). */
@@ -160,6 +168,7 @@ export class ConversationController extends Service implements IConversation {
   readonly blocks: ComposerBlocks
   /** Live upload state per draft that uploads when added: every file draft and every uploaded image draft. */
   readonly fileUploads: SnapshotStore<Record<string, DraftFileUpload>> = createSnapshotStore<Record<string, DraftFileUpload>>({})
+  private readonly unconfirmedPrompts = new WeakMap<SessionFace, UnconfirmedPrompt>()
   private readonly draftAttachments = new Map<DraftAttachmentId, ComposerAttachment>()
   private readonly fileUploadOperations = new Map<DraftAttachmentId, {
     readonly controller: AbortController
@@ -222,8 +231,8 @@ export class ConversationController extends Service implements IConversation {
    * local submission echo is registered first and enters the session snapshot
    * once the Host accepts the prompt; serialization and the prompt round-trip
    * start after the browser can paint the composer's sending state. The
-   * outcome is success as soon as the Host accepts the prompt, which an Inbox
-   * row carrying the request id can show before the receipt. The echo's
+   * outcome follows the durable Host receipt. A repeat of the same draft
+   * after an unconfirmed outcome reuses its request id. The echo's
    * observed retirement seeds admitted image previews into the durable cache
    * and removes every attachment from the draft registry; an accepted prompt
    * whose echo retires unobserved also releases them. Until the Host accepts
@@ -233,7 +242,7 @@ export class ConversationController extends Service implements IConversation {
    * @param attachmentIds - ordered draft-local attachment ids.
    * @param mode - queue or steer delivery selected by composer policy.
    * @param signal - optional cancellation for the complete Host admission.
-   * @param accept - called inside the Session's acceptance, before the echo renders, so the composer settles with it.
+   * @param accept - called when the Host confirms durable admission.
    * @returns the Host admission outcome; local attachment preparation failures reject.
    */
   async sendSession(
@@ -282,22 +291,22 @@ export class ConversationController extends Service implements IConversation {
           : { type: 'file' as const, receiptId }
       }),
     )
-    // The composer owns the attachments until the Host accepts the prompt.
-    const ownership = { accepted: false, retiredUnobserved: false }
-    const acceptance = Promise.withResolvers<undefined>()
-    const submission = session.beginSubmission({
+    const previous = this.unconfirmedPrompts.get(session)
+    const retry = previous?.text === text && previous.mode === mode
+      && previous.attachmentIds.length === attachmentIds.length
+      && attachmentIds.every((id, index) => id === previous.attachmentIds[index]) ? previous : undefined
+    const retire = (settlement: PendingSubmissionRetirement): void => {
+      if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
+      else this.releaseDraftAttachments(attachments)
+    }
+    const ownership: UnconfirmedPrompt['ownership'] = retry?.ownership ?? { accepted: false }
+    const submission = retry?.submission ?? session.beginSubmission({
       mode,
       text,
       attachments: pendingAttachments,
-      onAccept: () => {
-        ownership.accepted = true
-        accept?.()
-        acceptance.resolve(undefined)
-      },
       onRetire: (settlement) => {
-        if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
-        else if (ownership.accepted) this.releaseDraftAttachments(attachments)
-        else ownership.retiredUnobserved = true
+        if (ownership.accepted) retire(settlement)
+        else ownership.retirement = settlement
       },
     })
     let content: Parameters<SessionFace['prompt']>[0]
@@ -309,13 +318,21 @@ export class ConversationController extends Service implements IConversation {
       submission.abandon()
       throw error
     }
-    // An Inbox row can show the acceptance before the receipt; a receipt that fails afterwards changes
-    // nothing here because the Host already holds the message.
-    const result = await Promise.race([session.prompt(content, mode, signal, submission.requestId), acceptance.promise])
-    if (result !== undefined && !result.ok) return { kind: 'error' }
+    this.unconfirmedPrompts.delete(session)
+    const remember = (): void => {
+      this.unconfirmedPrompts.set(session, { text, mode, attachmentIds: [...attachmentIds], submission, ownership })
+    }
+    const result = await session.prompt(content, mode, signal, submission.requestId).catch((error: unknown) => {
+      remember()
+      throw error
+    })
+    if (!result.ok) {
+      if (result.error.code === 'gateway/internal' || result.error.code === 'gateway/cancelled') remember()
+      return { kind: 'error' }
+    }
     ownership.accepted = true
-    // An accepted prompt whose echo already retired unobserved, as when its queue entry was removed.
-    if (ownership.retiredUnobserved) this.releaseDraftAttachments(attachments)
+    if (ownership.retirement !== undefined) retire(ownership.retirement)
+    accept?.()
     return { kind: 'success' }
   }
 
