@@ -8,15 +8,35 @@ import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionInspection, SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as Sqlite from '@deepseek-ai/dsh-session-persistence-sqlite'
 import { parseGenerationLogFilename } from '../../packages/session/session-persistence-jsonl/src/format.ts'
+import { scanZstdFrames } from '../../packages/session/session-persistence-jsonl/src/zstd.ts'
 
 const segmentDirectory = '.segments'
 const databaseName = 'sessions.sqlite'
 const publishName = 'reconciliation.json'
+const statusName = 'reconciliation.status.json'
+
+class ReconciliationBlocked extends Error {
+  constructor(readonly code: string, message: string, readonly artifacts: readonly string[] = []) { super(message) }
+}
+
+interface ForkSource {
+  readonly parent: SessionId
+  readonly cut: number
+}
+
+interface CompatibilityIssue {
+  readonly code: 'stable-side-origin' | 'stable-headless-preset' | 'stable-node24-multiple-frames'
+  readonly id: SessionId
+  readonly detail?: string
+}
 
 type Source = 'jsonl' | 'sqlite'
 interface Facts {
@@ -146,6 +166,104 @@ function plan(
   }
 }
 
+/** Structured references in the log. Tool output and model-authored text are history. */
+function retargetEvent(event: SessionEvent, mappings: ReadonlyMap<SessionId, SessionId>): SessionEvent {
+  if (event.type === 'subagent/catalog' && event.data.mode !== 'external') {
+    const childId = mappings.get(event.data.childId)
+    if (childId !== undefined) return { ...event, data: { ...event.data, childId } }
+  }
+  if (event.type === 'user/message') {
+    const data = retargetMessage(event.data, mappings)
+    if (data !== event.data) return { ...event, data }
+  }
+  if (event.type === 'agent/inbox/spliced') {
+    const inserted = event.data.inserted.map(message => retargetMessage(message, mappings))
+    if (inserted.some((message, index) => message !== event.data.inserted[index])) {
+      return { ...event, data: { ...event.data, inserted } }
+    }
+  }
+  return event
+}
+
+function retargetMessage(message: UserMessage, mappings: ReadonlyMap<SessionId, SessionId>): UserMessage {
+  const { source } = message
+  if (source.kind === 'agent-message' || source.kind === 'subagent-settled') {
+    const senderSessionId = mappings.get(source.senderSessionId)
+    if (senderSessionId !== undefined) return { ...message, source: { ...source, senderSessionId } }
+  }
+  return message
+}
+
+function sqliteReferences(snapshot: SessionInspection): ReadonlySet<SessionId> {
+  const references = new Set<SessionId>()
+  const meta = snapshot.meta
+  if (meta.parentSession !== undefined) references.add(meta.parentSession)
+  for (const event of snapshot.events) {
+    if (event.type === 'subagent/catalog' && event.data.mode !== 'external') references.add(event.data.childId)
+    const messages = event.type === 'user/message' ? [event.data]
+      : event.type === 'agent/inbox/spliced' ? event.data.inserted : []
+    for (const { source } of messages) {
+      if (source.kind === 'agent-message' || source.kind === 'subagent-settled') references.add(source.senderSessionId)
+    }
+  }
+  return references
+}
+
+function snapshotForSqlite(
+  original: SessionInspection, destination: SessionId, mappings: ReadonlyMap<SessionId, SessionId>,
+): SessionInspection {
+  const parent = original.meta.parentSession
+  const mappedParent = parent === undefined ? undefined : mappings.get(parent)
+  return {
+    ...original,
+    meta: { ...original.meta, id: destination, ...(mappedParent === undefined ? {} : { parentSession: mappedParent }) },
+    events: original.events.map(event => retargetEvent(event, mappings)),
+  }
+}
+
+/** Record the real SQLite shared segment cut when the stored segment still has an owning Session. */
+function sqliteForkSources(db: DatabaseSync): Map<SessionId, ForkSource> {
+  const rows = db.prepare(`
+    SELECT child.session_id AS child, parent.session_id AS parent, segment.base_seq AS cut
+    FROM sessions AS child
+    JOIN segments AS segment ON segment.segment_id = child.head_segment_id
+    JOIN sessions AS parent ON parent.head_segment_id = segment.parent_id
+    WHERE child.inherited_count > 0
+  `).all()
+  return new Map(rows.map(row => {
+    assert(typeof row.child === 'string' && typeof row.parent === 'string' && typeof row.cut === 'number')
+    return [SessionId(row.child), { parent: SessionId(row.parent), cut: row.cut }]
+  }))
+}
+
+function checkLinks(
+  snapshot: SessionInspection, headers: ReadonlyMap<SessionId, SessionInspection['meta']>,
+): void {
+  for (const event of snapshot.events.slice(snapshot.inheritedEventCount)) {
+    if (event.type !== 'subagent/catalog' || event.data.mode === 'external') continue
+    const child = headers.get(event.data.childId)
+    if (child?.origin !== 'subagent' || child.parentSession !== snapshot.meta.id) {
+      throw new ReconciliationBlocked('catalog-link',
+        `Catalog "${snapshot.meta.id}" seq ${event.seq} cannot open "${event.data.childId}" under this parent`)
+    }
+  }
+  const parent = snapshot.meta.parentSession
+  if (parent !== undefined && !headers.has(parent)) {
+    throw new ReconciliationBlocked('parent-link', `Session "${snapshot.meta.id}" references an unavailable parent "${parent}"`)
+  }
+}
+
+async function writeManifest(output: string, name: string, data: unknown): Promise<void> {
+  const temporary = join(output, name + '.tmp')
+  const pending = await open(temporary, 'wx', 0o600)
+  try {
+    await pending.writeFile(JSON.stringify(data, null, 2) + '\n')
+    await pending.sync()
+  } finally { await pending.close() }
+  await rename(temporary, join(output, name))
+  await syncDirectory(output)
+}
+
 async function write(store: SessionPersistence, snapshot: SessionInspection, prior: Facts | undefined): Promise<void> {
   await using writer = prior === undefined
     ? await store.create(snapshot.meta, { inheritedEventCount: snapshot.inheritedEventCount })
@@ -181,6 +299,23 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
   assert(output !== source && !output.startsWith(source + sep), 'Output must be outside the source Session root')
   const inventory = await files(source)
   await mkdir(output, { mode: 0o700 })
+  try {
+    await stage(source, output, inventory)
+  } catch (error: unknown) {
+    const status = { status: 'blocked', source, code: error instanceof ReconciliationBlocked ? error.code : 'reconciliation-failed',
+      detail: error instanceof Error ? error.message : String(error),
+      ...(error instanceof ReconciliationBlocked ? { artifacts: error.artifacts } : {}) }
+    await writeManifest(output, statusName, status)
+    process.stderr.write(JSON.stringify(status) + '\n')
+    process.exitCode = 1
+  }
+}
+
+async function stage(source: string, output: string, inventory: Map<string, string>): Promise<void> {
+  const plaintext = [...inventory.keys()].filter(path => !path.startsWith(segmentDirectory + sep)
+    && parseGenerationLogFilename(basename(path), 'none') !== undefined)
+  if (plaintext.length > 0) throw new ReconciliationBlocked('jsonl-encoding',
+    'The AHV target requires Zstandard JSONL. Plaintext or mixed encodings require separate recovery.', plaintext)
   const staged = join(output, 'sessions')
   const sqliteRoot = join(output, '.sqlite-copy')
   await copySource(source, staged, sqliteRoot, inventory)
@@ -189,7 +324,8 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
   const sqlCtx = new Context()
   const verified = new Map<SessionId, Facts>()
   const mappings = new Map<SessionId, SessionId>()
-  const retainedParentReferences: Array<{ id: SessionId; parent: SessionId; sqliteParent: SessionId }> = []
+  const references = new Map<SessionId, ReadonlySet<SessionId>>()
+  const forkSources = new Map<SessionId, ForkSource>()
   const plans: Plan[] = []
   try {
     await ctx.plugin(Jsonl, { root: staged, requireCompatibleGenerations: true })
@@ -222,6 +358,7 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
         sqliteIds.add(SessionId(String(row.session_id)))
       }
       assert.deepEqual(new Set(sqlEntries.map(row => row.header.id)), sqliteIds, 'A SQLite identity could not be listed')
+      for (const [id, fork] of sqliteForkSources(db)) forkSources.set(id, fork)
     } else {
       assert(![...inventory.keys()].some(path => path.startsWith(segmentDirectory + sep)),
         'SQLite artifacts exist without their database')
@@ -234,12 +371,34 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
       const sql = sqliteIds.has(id) && sqlite !== undefined ? await inspect(sqlite, id) : undefined
       const row = plan(id, json, sql)
       const alternate = row.destinations[1]?.id
-      if (alternate !== undefined) {
-        assert(!allIds.has(alternate), `Reconciled ID already occupied: ${alternate}`)
-        allIds.add(alternate)
-        mappings.set(id, alternate)
-      }
+      if (alternate !== undefined) mappings.set(id, alternate)
+      if (sql !== undefined) references.set(id, sqliteReferences(sql))
       plans.push(row)
+    }
+
+    // Equal or prefix histories may still belong to separate graphs. Split a
+    // shared destination if preserving its SQLite references needs a rewrite.
+    let changed: boolean
+    do {
+      changed = false
+      for (const [index, row] of plans.entries()) {
+        if (row.jsonl === undefined || row.sqlite === undefined || mappings.has(row.id)) continue
+        const refs = references.get(row.id)
+        const storageParent = forkSources.get(row.id)?.parent
+        if (!(refs !== undefined && [...refs].some(id => mappings.has(id)))
+          && !(storageParent !== undefined && mappings.has(storageParent))) continue
+        const alternate = SessionId(`session-reconciled-${row.sqlite.sha256}`)
+        mappings.set(row.id, alternate)
+        plans[index] = {
+          ...row,
+          destinations: [{ id: row.id, from: 'jsonl', facts: row.jsonl }, { id: alternate, from: 'sqlite', facts: row.sqlite }],
+        }
+        changed = true
+      }
+    } while (changed)
+    for (const alternate of mappings.values()) {
+      assert(!allIds.has(alternate), `Reconciled ID already occupied: ${alternate}`)
+      allIds.add(alternate)
     }
 
     for (const row of plans) {
@@ -251,19 +410,9 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
         assert(sqlite)
         const original = await inspect(sqlite, row.id)
         assert.deepEqual(facts(original), destination.facts, `SQLite read changed: ${row.id}`)
-        const parent = original.meta.parentSession
-        const mappedParent = parent === undefined ? undefined : mappings.get(parent)
-        const keepsJsonlHeader = row.jsonl !== undefined && destination.id === row.id
-        if (keepsJsonlHeader && parent !== undefined && mappedParent !== undefined) {
-          retainedParentReferences.push({ id: destination.id, parent, sqliteParent: mappedParent })
-        }
-        // Copied fork prefixes retain their event coordinates. Retarget explicit parent metadata
-        // only for a newly materialized SQLite branch whose parent also had a SQLite branch.
-        const snapshot: SessionInspection = { ...original, meta: { ...original.meta, id: destination.id,
-          ...(mappedParent === undefined || keepsJsonlHeader
-            ? {} : { parentSession: mappedParent }),
-        } }
-        await write(jsonl, snapshot, destination.id === row.id ? row.jsonl : undefined)
+        const snapshot = snapshotForSqlite(original, destination.id, mappings)
+        const prior = destination.id === row.id ? row.jsonl : undefined
+        await write(jsonl, snapshot, prior)
         verified.set(destination.id, facts(snapshot))
       }
     }
@@ -271,6 +420,8 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
     try { await ctx.fiber.dispose() } finally { await sqlCtx.fiber.dispose() }
   }
 
+  const compatibilityIssues: CompatibilityIssue[] = []
+  const forkLineage: Record<string, { readonly parent: SessionId; readonly cut: number }> = Object.create(null)
   const check = new Context()
   try {
     await check.plugin(Jsonl, { root: staged, requireCompatibleGenerations: true })
@@ -278,23 +429,53 @@ async function reconcile(sourceArg: string, outputArg: string): Promise<void> {
     assert(store.checkWriteCompatibility, 'JSONL generation checks are unavailable')
     const found = await store.list()
     assert.deepEqual(new Set(found.map(row => row.header.id)), new Set(verified.keys()), 'Reopened identity set differs')
-    for (const [id, expected] of verified) {
-      await store.checkWriteCompatibility(id)
-      assert.deepEqual(facts(await inspect(store, id)), expected, `Reopened Session differs: ${id}`)
+    const headers = new Map(found.map(row => [row.header.id, row.header]))
+    const locations = new Map(found.map(row => [row.header.id, row.location]))
+    for (const row of plans) {
+      for (const destination of row.destinations) {
+        const { id } = destination
+        await store.checkWriteCompatibility(id)
+        const snapshot = await inspect(store, id)
+        assert.deepEqual(facts(snapshot), verified.get(id), `Reopened Session differs: ${id}`)
+        checkLinks(snapshot, headers)
+        const fork = destination.from === 'sqlite' ? forkSources.get(row.id) : undefined
+        if (fork !== undefined) {
+          const parent = mappings.get(fork.parent) ?? fork.parent
+          const source = await inspect(store, parent)
+          assert.deepEqual(snapshot.events.slice(0, fork.cut), source.events.slice(0, fork.cut),
+            `Reopened SQLite fork prefix differs: ${id} from ${parent}`)
+          forkLineage[id] = { parent, cut: fork.cut }
+        }
+        if (snapshot.meta.origin === 'side') compatibilityIssues.push({ code: 'stable-side-origin', id })
+        const preset = snapshot.events.findLast(event => event.type === 'agent-preset/selected')?.data.agentPreset
+          ?? snapshot.meta.agentPreset
+        if (preset !== undefined) compatibilityIssues.push({ code: 'stable-headless-preset', id, detail: preset })
+        const path = locations.get(id)
+        if (path?.kind === 'jsonl' && scanZstdFrames(await readFile(path.path), 2).frames.length > 1) {
+          compatibilityIssues.push({ code: 'stable-node24-multiple-frames', id })
+        }
+      }
     }
   } finally { await check.fiber.dispose() }
   await syncTree(staged)
   assert.deepEqual(await files(source), inventory, 'Source changed during reconciliation; keep writers stopped and retry')
   await rm(sqliteRoot, { recursive: true, force: true })
-  const temporary = join(output, publishName + '.tmp')
-  const manifest = { source, sessionsRoot: staged, plans, retainedParentReferences, verified: Object.fromEntries(verified) }
-  const pending = await open(temporary, 'wx', 0o600)
-  try {
-    await pending.writeFile(JSON.stringify(manifest, null, 2) + '\n')
-    await pending.sync()
-  } finally { await pending.close() }
-  await rename(temporary, join(output, publishName))
-  await syncDirectory(output)
+  const stable = (node24: boolean) => {
+    const issues = compatibilityIssues.filter(issue => node24 || issue.code !== 'stable-node24-multiple-frames')
+    return { status: issues.length > 0 ? 'blocked' : 'unverified', issues }
+  }
+  const presets = compatibilityIssues.filter(issue => issue.code === 'stable-headless-preset')
+    .map(({ id, detail }) => ({ id, preset: detail }))
+  const compatibility = {
+    candidate: {
+      status: 'verified-store',
+      headless: { status: presets.length > 0 ? 'blocked' : 'unverified', presets },
+    },
+    stable: { release: 'v0.2.115', node22: stable(false), node24: stable(true) },
+  }
+  const manifest = { source, sessionsRoot: staged, plans, retainedParentReferences: [], forkLineage,
+    verified: Object.fromEntries(verified), compatibility }
+  await writeManifest(output, publishName, manifest)
   await syncDirectory(dirname(output))
   process.stdout.write(`${join(output, publishName)}\n`)
 }
@@ -304,5 +485,11 @@ if (import.meta.main) {
   if (source === undefined || output === undefined || rest.length !== 0) {
     throw new Error('Usage: pnpm exec tsx scripts/prod/reconcile-session-stores.ts STOPPED_SESSIONS_ROOT NEW_OUTPUT_DIRECTORY')
   }
-  await reconcile(source, output)
+  try {
+    await reconcile(source, output)
+  } catch (error: unknown) {
+    process.stderr.write(JSON.stringify({ status: 'blocked', code: 'stage-unavailable',
+      detail: error instanceof Error ? error.message : String(error) }) + '\n')
+    process.exitCode = 1
+  }
 }
