@@ -387,6 +387,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         if (rootMissing) ({ events } = await reader.read())
       } finally { await reader.close() }
       if (rootMissing) {
+        await persistence.checkWriteCompatibility?.(SessionId(targetId))
         const lastChange = events.findLast(event =>
           event.type === 'workspace-root/change' || event.type === 'working-directory/change')
         if (lastChange && isAbsolute(lastChange.data.cwd) && isDirectory(lastChange.data.cwd)) {

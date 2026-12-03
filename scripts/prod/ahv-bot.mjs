@@ -388,19 +388,32 @@ function decodeSessionJsonl(filePath) {
   const buf = readFileSync(filePath)
   const raw = filePath.endsWith('.zstd') ? decodeZstdMultiFrame(buf) : buf
   const lines = raw.toString('utf8').split('\n').filter(Boolean)
-  return lines.map(l => JSON.parse(l))
+  const events = lines.map((line, index) => {
+    try { return JSON.parse(line) }
+    catch (cause) { throw new Error(`corrupt JSONL session log at row ${index + 1}: ${cause.message}`, { cause }) }
+  })
+  if (typeof events[0]?.id !== 'string') throw new Error('corrupt JSONL session log: missing session header')
+  return events
 }
 
 /** Session log files in one directory with their format generation and mtime. */
 function sessionLogGenerations(sessionPath) {
   const out = []
   for (const name of readdirSync(sessionPath)) {
-    const match = /^session(?:\.v(\d+))?\.jsonl(\.zstd)?$/.exec(name)
+    // Match parseSessionFormatLogFilename plus the physical compression suffix.
+    const match = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/u.exec(name)
     if (!match) continue
+    const version = match[1] === undefined ? 0 : Number(match[1])
+    if (!Number.isSafeInteger(version)) continue
     const path = join(sessionPath, name)
-    let mtime = 0
-    try { mtime = statSync(path).mtimeMs } catch { continue }
-    out.push({ path, name, version: match[1] === undefined ? 0 : Number(match[1]), compressed: match[2] !== undefined, mtime })
+    let stats
+    try { stats = statSync(path, { bigint: true }) }
+    catch (error) {
+      // An inaccessible candidate has no usable modification time.
+      continue
+    }
+    if (!stats.isFile()) continue
+    out.push({ path, version, compressed: match[2] !== undefined, mtimeNs: stats.mtimeNs })
   }
   return out
 }
@@ -418,15 +431,19 @@ function sessionLogGenerations(sessionPath) {
  * @returns the log path, or null when the directory holds none.
  */
 export function currentSessionLog(sessionPath) {
+  return newestSessionLog(sessionPath)?.path ?? null
+}
+
+function newestSessionLog(sessionPath) {
   let best = null
   for (const gen of sessionLogGenerations(sessionPath)) {
     if (best === null
-      || gen.mtime > best.mtime
-      || (gen.mtime === best.mtime && (gen.version > best.version || (gen.version === best.version && gen.compressed)))) {
+      || gen.mtimeNs > best.mtimeNs
+      || (gen.mtimeNs === best.mtimeNs && (gen.version > best.version || (gen.version === best.version && gen.compressed)))) {
       best = gen
     }
   }
-  return best === null ? null : best.path
+  return best
 }
 
 function findSessionFiles() {
@@ -438,20 +455,16 @@ function findSessionFiles() {
     for (const sessionDir of readdirSync(projectPath)) {
       const sessionPath = join(projectPath, sessionDir)
       if (!statSync(sessionPath).isDirectory()) continue
-      const filePath = currentSessionLog(sessionPath)
-      if (!filePath) continue
-      result.push({
-        path: filePath,
-        project: projectDir,
-        sessionDir,
-        mtime: statSync(filePath).mtimeMs,
-      })
+      const log = newestSessionLog(sessionPath)
+      if (log === null) continue
+      result.push({ path: log.path, sessionDir, mtimeNs: log.mtimeNs })
     }
   }
-  return result.sort((a, b) => b.mtime - a.mtime)
+  return result.sort((a, b) => a.mtimeNs === b.mtimeNs ? 0 : a.mtimeNs > b.mtimeNs ? -1 : 1)
 }
 
 function readSessionMeta(entry, { decoded } = {}) {
+  const lastModified = new Date(Number(entry.mtimeNs / 1_000_000n)).toISOString()
   try {
     const events = decoded ?? decodeSessionJsonl(entry.path)
     const header = events[0]
@@ -470,7 +483,7 @@ function readSessionMeta(entry, { decoded } = {}) {
       assistant_messages: assistantMessages,
       tool_calls: toolCalls,
       events: events.length,
-      last_modified: new Date(entry.mtime).toISOString(),
+      last_modified: lastModified,
       path: entry.path,
     }
   } catch (e) {
@@ -478,7 +491,7 @@ function readSessionMeta(entry, { decoded } = {}) {
       session_id: null,
       path: entry.path,
       error: e.message,
-      last_modified: new Date(entry.mtime).toISOString(),
+      last_modified: lastModified,
     }
   }
 }
@@ -501,11 +514,20 @@ function sessionsShow(sessionId) {
   if (!sessionId) {
     errJson('internal_error', 'sessions show: cần truyền SESSION_ID', true, 0, 2)
   }
+  // Mirror the store's path segment encoding when damage prevents reading the header ID.
+  const sessionDir = sessionId === '.' || sessionId === '..'
+    ? sessionId.replaceAll('.', '~002E')
+    : sessionId.replace(/[^A-Za-z0-9._-]/g, ch => '~' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'))
   for (const entry of findSessionFiles()) {
     let events
-    try { events = decodeSessionJsonl(entry.path) } catch { continue }
-    if (events[0]?.id !== sessionId) continue
+    try { events = decodeSessionJsonl(entry.path) }
+    catch (error) {
+      if (entry.sessionDir === sessionDir) errJson('internal_error', `Cannot read session log ${entry.path}: ${error.message}`)
+      continue
+    }
+    if (events[0].id !== sessionId) continue
     const meta = readSessionMeta(entry, { decoded: events })
+    if (meta.error !== undefined) errJson('internal_error', `Cannot read session log ${entry.path}: ${meta.error}`)
     // Preview only a bounded tail of the decoded rows.
     const tail = events.slice(-20).map(e => ({ seq: e.seq, type: e.type }))
     return printJson({ ...meta, tail_events: tail })

@@ -29,12 +29,16 @@ export const sessionFormatV3ToV4 = defineSessionFormatMigration({
 /**
  * Bind one parent's historical child evidence to its V3→V4 migration.
  * @param children - complete child evidence retained unchanged for the lifetime of this declaration; an empty array declares no children.
+ * @param hasPublishedCatalog - whether a generated catalog fact is already represented in a retained successor.
  * @returns an adjacent migration that creates independent stages with the supplied evidence.
  */
-export function createSessionFormatV3ToV4(children: readonly SessionFormatJsonValue[]): SessionFormatMigration {
+export function createSessionFormatV3ToV4(
+  children: readonly SessionFormatJsonValue[],
+  hasPublishedCatalog?: (fact: SessionFormatJsonObject) => boolean,
+): SessionFormatMigration {
   return defineSessionFormatMigration({
     ...sessionFormatV3ToV4,
-    createStage: input => new ReleasedV3ToV4Stage(input, children),
+    createStage: input => new ReleasedV3ToV4Stage(input, children, hasPublishedCatalog),
   })
 }
 
@@ -52,7 +56,11 @@ class ReleasedV3ToV4Stage implements SessionFormatMigrationStage {
   private time: number
   private foreignDeliverySeq: number | undefined
 
-  constructor(private readonly input: SessionFormatMigrationStageInput, children: readonly SessionFormatJsonValue[]) {
+  constructor(
+    private readonly input: SessionFormatMigrationStageInput,
+    children: readonly SessionFormatJsonValue[],
+    private readonly hasPublishedCatalog?: (fact: SessionFormatJsonObject) => boolean,
+  ) {
     this.candidates = children.map(childCatalogSource).sort((left, right) =>
       (left['childCreatedAt'] as number) - (right['childCreatedAt'] as number)
       || (left['childId'] === right['childId'] ? 0 : (left['childId'] as string) < (right['childId'] as string) ? -1 : 1))
@@ -167,6 +175,7 @@ class ReleasedV3ToV4Stage implements SessionFormatMigrationStage {
       }
       const entry = fact ?? { version: 1, childId: id, childCreatedAt: source['childCreatedAt'] as number, mode: 'unknown' }
       existingCatalogs.set(id, entry)
+      if (this.hasPublishedCatalog?.(entry)) continue
       context.emitEvent({ type: 'subagent/catalog',
         seq: this.nextSeq++, time: this.time, data: entry })
     }

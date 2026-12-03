@@ -13,6 +13,7 @@ import {
   SessionFormatUnsupportedMigrationError,
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
+import { isSessionFormatJsonObject, type SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import { readdirSync, type Dirent } from 'node:fs'
 import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -646,6 +647,16 @@ class JsonlSessionPersistence extends SessionPersistence {
     )
   }
 
+  /** @inheritdoc */
+  override async checkWriteCompatibility(id: SessionId): Promise<void> {
+    if (!this.config.requireCompatibleGenerations) return
+    await this.ensureRootEncoding()
+    const selected = await this.findLog(id)
+    if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
+    const compatibility = await this.checkGenerationHistory(id, selected)
+    await compatibility.validate()
+  }
+
   /** Compare retained generations using the same restore pipeline as ordinary reads. */
   private async checkGenerationHistory(
     id: SessionId,
@@ -661,9 +672,27 @@ class JsonlSessionPersistence extends SessionPersistence {
       const checksSignal = signal ?? new AbortController().signal
       revisions.set(sourcePath, stored.revision)
       if (stored.status === 'prepared') relatedSources.push(stored.validateRelatedSources)
+      // A published own catalog already represents the matching discovery facts.
+      // Keep synthesized entries out of the predecessor prefix when those facts
+      // were recorded later. Events actually stored in the predecessor still compare exactly.
+      const publishedCatalog = new Map<unknown, SessionFormatJsonObject>()
+      if (stored.status === 'current') {
+        for (const event of stored.events) {
+          const type: string = event.type
+          if (event.seq >= stored.inheritedEventCount && type === 'subagent/catalog'
+            && isSessionFormatJsonObject(event.data)) {
+            publishedCatalog.set(event.data['childId'], event.data)
+          }
+        }
+      }
+      const hasPublishedCatalog = (fact: SessionFormatJsonObject) => {
+        const entry = publishedCatalog.get(fact['childId'])
+        return entry !== undefined && entry['childCreatedAt'] === fact['childCreatedAt']
+          && entry['mode'] === fact['mode'] && entry['label'] === fact['label']
+      }
       for (const predecessor of predecessors) {
         const previous = await this.prepareStoredMigration(
-          id, { ...selected, ...predecessor }, checksSignal,
+          id, { ...selected, ...predecessor }, checksSignal, hasPublishedCatalog,
         )
         if (!isDeepStrictEqual(previous.meta, stored.meta)
           || previous.inheritedEventCount !== stored.inheritedEventCount
@@ -743,6 +772,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     id: SessionId,
     selected: ResolvedJsonlGeneration,
     signal: AbortSignal,
+    hasPublishedCatalog?: (fact: SessionFormatJsonObject) => boolean,
   ): Promise<PreparedStoredLog> {
     let prepared: Awaited<ReturnType<typeof prepareJsonlMigration>>
     let validateRelatedSources: () => Promise<void>
@@ -770,7 +800,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         compression: this.compression,
         format: {
           ...this.generationFormat,
-          createRestore: header => createSessionFormatCatalogWithChildren(related.facts).createRestore(header, {
+          createRestore: header => createSessionFormatCatalogWithChildren(related.facts, hasPublishedCatalog).createRestore(header, {
             recovery: 'recoverable', validation: 'transformed',
           }),
         },

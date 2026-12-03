@@ -121,8 +121,8 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
 4. **Phiên cũ phải tiếp tục được**: chép kho phiên thật (`~ahvproxy/.dsh/sessions`)
    vào thư mục tạm và cho khôi phục thử qua catalog của lõi mới — 0 phiên chính
    bị từ chối. Lõi mới để nguyên tệp phiên cũ (tạo `session.vN.jsonl.zstd`
-   bên cạnh), nên lùi bản vẫn đọc được — nhưng các lượt chạy trên lõi mới
-   không hiện ra khi đã lùi.
+   hoặc `session.vN.jsonl` bên cạnh). Bản cầu đọc và nối các phiên V4 tương
+   thích. Tag cũ chỉ hiểu thế hệ cũ sẽ đọc được những lượt còn trong tệp gốc.
 5. **Lùi bản đọc được phiên do lõi mới ghi**: chép một phiên vừa có lượt dùng công cụ
    (và một phiên có `working_directory` đổi thư mục) sang cây của tag lùi về rồi
    `ahv run --resume`. Sự kiện mới không `ignorable` làm bản cũ từ chối cả phiên
@@ -158,13 +158,20 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
   (`pnpm run gen-persistence-catalog`), không sửa tay tệp sinh.
 - Lùi: `promote.sh <tag cũ>` hoặc nút *Lùi* trên CMS (chỉ trong các bản ≥ sàn);
   trên máy, updater lật `~/.ahv/src` về `versions/<tag cũ>`. Phiên đã nâng vẫn đọc được ở bản cũ
-  (xem bước 4), nhưng các lượt chạy trên lõi mới không có ở bản cũ.
-- Tiến lại sau khi lùi: `ahv run --resume` thấy log cũ ghi sau bản đã nâng thì
-  cất bản đã nâng (`session.vN….superseded-<ts>`, không xoá) và để lõi mới nâng
-  lại từ log cũ — giữ lượt làm lúc lùi, mất lượt làm trên lõi mới trước khi lùi.
-  Web mở phiên không qua đường này: mở phiên trên web trước khi bot resume thì
-  lõi mới dùng bản đã nâng cũ và các lượt lúc lùi bị che. Quy tắc dựa vào mtime
-  — chép kho phiên sang máy khác phải giữ mtime (`cp -a`, `rsync -a`).
+  theo các thế hệ và loại sự kiện mà tag đích hỗ trợ (xem bước 4).
+- Tiến lại sau khi lùi. Với kho JSONL, giữ tất cả các thế hệ và mtime
+  (`cp -a`, `rsync -a`). Khi mở ghi, bot, headless và Web tiếp tục trên
+  thế hệ cao nhất nếu các thế hệ giữ lại khớp tiền tố sau khi di trú.
+  Mtime mới hơn ở tệp cũ không ngăn nối khi lịch sử vẫn khớp.
+  Catalog của con sinh sau khi nâng vẫn ở đúng vị trí trong log hiện hành.
+  Nếu lịch sử rẽ nhánh, bot báo soát lịch sử ở cả text và JSONL, kể cả khi
+  thư mục dự án đã mất. Giữ nguyên tên, byte và mtime, rồi đối chiếu các lượt
+  riêng của mỗi thế hệ trên bản sao trước khi mở ghi.
+  Cầu vẫn cần thư mục gốc để chạy sandbox, kể cả khi workspace mới còn.
+- `ahv sessions show/list` chỉ đọc tệp tên chuẩn có mtime mới nhất
+  theo độ chính xác của hệ tệp. Khi mtime bằng nhau, ưu tiên thế hệ cao hơn,
+  rồi bản nén. `show` trả lỗi đọc khi log hỏng và báo thiếu phiên khi
+  không tìm thấy ID. `list` ghi lỗi kèm đường dẫn trong mục tương ứng.
 - Máy chỉ từng chạy lõi 0.2 (không có farm `~/.dsh/profiles/node_modules`) lùi
   về tag 0.1: updater gói bot (từ bản có `warm_ahv_cli_profile_for_user`) chạy
   `ahv models list` + `ahv version` bằng user bot để lõi 0.1 dựng farm trước khi
