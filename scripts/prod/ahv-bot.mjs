@@ -189,6 +189,32 @@ export function checkInstallBundleLink(fork) {
   return check
 }
 
+/**
+ * Check the runtime against the installed CLI's declared Node range.
+ * @param {string} fork - Source or prebuilt installation of the CLI.
+ * @param {string} version - Node version running the adapter.
+ * @returns {object} Doctor check including the installed engine range.
+ */
+export function checkNodeEngine(fork, version = process.versions.node) {
+  const check = { name: 'node', value: `v${version}`, required: '>=22' }
+  try {
+    const manifest = JSON.parse(readFileSync(join(fork, 'apps/cli/package.json'), 'utf8'))
+    if (typeof manifest.engines?.node === 'string') {
+      check.required = manifest.engines.node
+      const { satisfies } = createRequire(join(fork, 'package.json'))('semver')
+      check.ok = satisfies(version, check.required)
+    } else {
+      check.ok = Number(version.split('.')[0]) >= 22
+    }
+    if (!check.ok) check.note = `Lõi dsh đang cài cần Node ${check.required}`
+  } catch {
+    check.ok = false
+    check.note = 'Không đọc được yêu cầu Node của cây cài đặt'
+  }
+  check.severity = check.ok ? 'ok' : 'error'
+  return check
+}
+
 async function doctor() {
   // Severity contract cho bot: 'ok' | 'warn' | 'error'.
   // - error = blocking (node/fork/cli_bin/credential thiếu → ahv run không
@@ -197,13 +223,7 @@ async function doctor() {
   //   POST /v1/chat/completions vẫn work — router có thể gate /v1/models
   //   khác auth level. `ok` = true, bot vẫn cho run, log warning).
   // - ok = healthy.
-  const checks = []
-  const nodeVersion = process.versions.node
-  const nodeMajor = Number(nodeVersion.split('.')[0])
-  checks.push({
-    name: 'node', severity: nodeMajor >= 22 ? 'ok' : 'error',
-    ok: nodeMajor >= 22, value: `v${nodeVersion}`, required: '>=22',
-  })
+  const checks = [checkNodeEngine(FORK)]
 
   try {
     const pnpmVer = (await execCapture('pnpm', ['-v'])).stdout.trim()

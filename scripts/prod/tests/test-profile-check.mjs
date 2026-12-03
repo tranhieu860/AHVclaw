@@ -7,9 +7,10 @@
 import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
-const { checkProfileBundleLink, checkInstallBundleLink } = await import(new URL('../ahv-bot.mjs', import.meta.url).href)
+const { checkProfileBundleLink, checkInstallBundleLink, checkNodeEngine } = await import(new URL('../ahv-bot.mjs', import.meta.url).href)
 
 let passed = 0, failed = 0
 function check(name, fn) {
@@ -84,6 +85,17 @@ check('install: a bundle resolved from another tree is an error', () => {
   symlinkSync(join(other, 'packages/bundle/ahv'), join(fork, 'apps/cli/node_modules/@ahvclaw/dsh-bundle-ahv'))
   const result = checkInstallBundleLink(fork)
   assert.equal(result.severity, 'error', JSON.stringify(result))
+})
+
+const source = fileURLToPath(new URL('../../../', import.meta.url))
+for (const [version, supported] of [
+  ['22.23.3', false], ['24.0.0', false], ['24.22.3', true], ['25.0.0', false],
+  ['26.13.0', false], ['26.13.1', true],
+]) check(`doctor: evaluates Node ${version} against the installed core`, () => {
+  const result = checkNodeEngine(source, version)
+  assert.equal(result.required, '^24.22.3 || >=26.13.1')
+  assert.equal(result.ok, supported)
+  assert.equal(result.severity, supported ? 'ok' : 'error')
 })
 
 console.log(`\n  ${passed} passed, ${failed} failed`)
