@@ -18,6 +18,8 @@ import type {
 
 /** Default request-pressure fraction for every routed model. */
 const DEFAULT_THRESHOLD_RATIO = 0.8
+/** Upper bound for the automatic reserve beyond the routed request's output. */
+const MAX_DEFAULT_HEADROOM_TOKENS = 65_536
 
 /** Default verbatim-tail fraction for every routed model. */
 const DEFAULT_RETAIN_RATIO = 0.16
@@ -72,9 +74,11 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
 
-  const headroomTokens = config.headroomTokens ?? 65_536
+  const headroomTokens = config.headroomTokens
   const maxTokens = config.maxTokens ?? headroomTokens
-  assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
+  if (maxTokens !== undefined) {
+    assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
+  }
   const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
   const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
@@ -84,10 +88,13 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
       && policy.headroomTokens !== undefined) {
       policy.maxTokens = policy.headroomTokens
     }
-    assertPositiveInteger(
-      `BasicCompactionConfig: modelPolicies[${index}].maxTokens (explicit or from headroomTokens)`,
-      policy.maxTokens ?? maxTokens,
-    )
+    const policyMaxTokens = policy.maxTokens ?? maxTokens
+    if (policyMaxTokens !== undefined) {
+      assertPositiveInteger(
+        `BasicCompactionConfig: modelPolicies[${index}].maxTokens (explicit or from headroomTokens)`,
+        policyMaxTokens,
+      )
+    }
     validateRatioRetention(
       policy.thresholdRatio ?? thresholdRatio,
       resolveRetention(policy, retention),
@@ -178,12 +185,20 @@ export function resolveCompactSpec(
       + "the adapter model's contextWindow above the effective request maxTokens",
     )
   }
-  const pressureBudgetTokens = messageBudgetTokens - policy.headroomTokens
+  const retainTokens = policy.retainTokens === undefined
+    ? Math.floor(messageBudgetTokens * policy.retainRatio)
+    : policy.retainTokens
+  const headroomTokens = policy.headroomTokens ?? Math.min(
+    MAX_DEFAULT_HEADROOM_TOKENS,
+    Math.floor(messageBudgetTokens / 2),
+    Math.max(0, messageBudgetTokens - retainTokens - 1),
+  )
+  const pressureBudgetTokens = messageBudgetTokens - headroomTokens
   if (pressureBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
       targetKey,
       `compaction-basic: ${targetKey} reserves ${reservedCompletionTokens} completion tokens `
-      + `and ${policy.headroomTokens} headroom tokens of its ${contextWindow}-token context `
+      + `and ${headroomTokens} headroom tokens of its ${contextWindow}-token context `
       + 'window, leaving no pressure budget; reduce the effective request maxTokens or '
       + 'compaction headroomTokens, or configure a larger adapter model contextWindow',
     )
@@ -192,9 +207,6 @@ export function resolveCompactSpec(
     contextWindow * policy.thresholdRatio,
     pressureBudgetTokens,
   ))
-  const retainTokens = policy.retainTokens === undefined
-    ? Math.floor(messageBudgetTokens * policy.retainRatio)
-    : policy.retainTokens
   if (retainTokens >= thresholdTokens) {
     throw new TargetPressureConfigError(
       targetKey,
@@ -210,7 +222,7 @@ export function resolveCompactSpec(
     retainTokens,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
-    maxTokens: policy.maxTokens,
+    maxTokens: policy.maxTokens ?? Math.max(1, headroomTokens),
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
   })

@@ -317,11 +317,11 @@ describe('compact configuration and defaults', () => {
 
     expect(resolved).toEqual({
       thresholdRatio: 0.8,
-      headroomTokens: 65_536,
+      headroomTokens: undefined,
       retainRatio: 0.16,
       summarizationProvider: '',
       summarizationModel: '',
-      maxTokens: 65_536,
+      maxTokens: undefined,
       compactionRetries: 1,
       maxOverflowRetries: 1,
       modelPolicies: [],
@@ -445,6 +445,30 @@ describe('compact configuration and defaults', () => {
       contextWindow: window,
       thresholdTokens: threshold,
       retainTokens: retained,
+    })
+  })
+
+  it('scales default headroom and the summary cap to a newly selected 128k route', () => {
+    const config = resolveConfig({
+      modelPolicies: [{ provider: 'ahv-router', model: 'shared-id', headroomTokens: 16_384 }],
+    })
+    const current = resolveTargetPolicy(config, { provider: 'ahv-router', model: 'shared-id' })
+    const next = resolveTargetPolicy(config, { provider: 'other-provider', model: 'shared-id' })
+
+    expect(resolveCompactSpec(current, 128_000, 64_000)).toMatchObject({
+      thresholdTokens: 47_616,
+      retainTokens: 10_240,
+      maxTokens: 16_384,
+    })
+    expect(resolveCompactSpec(next, 128_000, 64_000)).toMatchObject({
+      thresholdTokens: 32_000,
+      retainTokens: 10_240,
+      maxTokens: 32_000,
+    })
+    expect(resolveCompactSpec(next, 128_000, 96_000)).toMatchObject({
+      thresholdTokens: 16_000,
+      retainTokens: 5_120,
+      maxTokens: 16_000,
     })
   })
 
