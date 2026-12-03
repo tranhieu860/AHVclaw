@@ -98,6 +98,14 @@
 - id: deepseek-account
   disabled: true
 
+# Official request metadata and the credential broker for cloud speech, search,
+# and models are not part of the AHV router or subscription providers.
+- id: deepseek-auth
+  disabled: true
+
+- id: plugin-package-inventory-deepseek
+  disabled: true
+
 # The web-search tool now has no provider mounted. Disable the tool so the
 # model doesn't see a broken option; add a real search provider (Brave,
 # Tavily, or AHV's own once available) in a future patch.
