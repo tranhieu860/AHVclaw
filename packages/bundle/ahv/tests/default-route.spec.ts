@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import yaml from 'js-yaml'
+import { resolveCompactSpec, resolveConfig, resolveTargetPolicy } from '../../../compaction/compaction-basic/src/config.ts'
+import type { BasicCompactionConfig } from '../../../compaction/compaction-basic/src/types.ts'
 
 /**
  * Both AHV patches send the AHV route straight to AHV AI with the machine's own
@@ -14,7 +16,7 @@ const LOADER_SCHEMA = yaml.DEFAULT_SCHEMA.extend([
 ])
 
 interface Row { id?: string; name?: string; config?: Record<string, unknown>; insert?: Row[] }
-interface Provider { apiKeyEnv?: string; baseURL?: string; models?: { id: string }[] }
+interface Provider { apiKeyEnv?: string; baseURL?: string; models?: { id: string; contextWindow: number; maxTokens: number }[] }
 
 const PATCHES = ['../cordis.patch.yml', '../cordis.patch.web.yml']
 
@@ -51,5 +53,28 @@ describe.each(PATCHES)('%s', (path) => {
     expect(evaluate(model, { AHV_DEFAULT_MODEL: '' })).toBe('AHV-Holding')
     expect(evaluate(model, { AHV_DEFAULT_MODEL: 'ahv-qwen38' })).toBe('AHV-Holding')
     expect(evaluate(model, { AHV_DEFAULT_MODEL: 'grok-4.7' })).toBe('grok-4.7')
+  })
+})
+
+describe('AHV model-switch compaction budget', () => {
+  const headless = rows('../cordis.patch.yml')
+  const providers = headless.find(row => row.id === 'llm-pi-ai')?.config?.providers as Record<string, Provider>
+  const policies = [
+    { name: 'headless', config: headless.find(row => row.id === 'compaction-basic')?.config as BasicCompactionConfig | undefined },
+    ...['standard', 'ptc', 'minimal', 'cordis'].map((name) => {
+      const preset = rows(`../../web-app/presets/${name}.patch.yml`)[0]?.insert?.[0]
+      const plugins = preset?.config?.plugins as Row[] | undefined
+      const compaction = plugins?.find(row => row.id === 'compaction')?.config
+      const engine = Array.isArray(compaction) ? compaction.find(row => row.id === 'compaction-basic') : undefined
+      return { name, config: engine?.config as BasicCompactionConfig | undefined }
+    }),
+  ]
+
+  it.each(policies)('admits every AHV model in the $name composition after a model switch', ({ config }) => {
+    const policy = resolveConfig(config)
+    for (const { id, contextWindow, maxTokens } of providers['ahv-router'].models ?? []) {
+      const target = resolveTargetPolicy(policy, { provider: 'ahv-router', model: id })
+      expect(() => resolveCompactSpec(target, contextWindow, maxTokens)).not.toThrow()
+    }
   })
 })

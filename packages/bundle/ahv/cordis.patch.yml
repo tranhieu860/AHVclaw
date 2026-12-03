@@ -58,6 +58,15 @@
             contextWindow: 128000
             maxTokens: 64000
 
+# Leave pressure budget on AHV's 128k routes after reserving 64k for output.
+- id: compaction-basic
+  config:
+    modelPolicies:
+      - { provider: ahv-router, model: AHV-Holding, headroomTokens: 16384 }
+      - { provider: ahv-router, model: AHV-Holding-TroLy, headroomTokens: 16384 }
+      - { provider: ahv-router, model: AHV-Holding-DEV, headroomTokens: 16384 }
+      - { provider: ahv-router, model: Grok-SuperHeavy, headroomTokens: 16384 }
+
 # Turn off DeepSeek's search route so it doesn't try to authenticate with
 # a DEEPSEEK_API_KEY the AHV user doesn't have. Fetch stays off in base.
 - id: web-search-deepseek

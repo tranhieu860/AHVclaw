@@ -75,6 +75,12 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  modelPolicies:
+                    - { provider: ahv-router, model: AHV-Holding, headroomTokens: 16384 }
+                    - { provider: ahv-router, model: AHV-Holding-TroLy, headroomTokens: 16384 }
+                    - { provider: ahv-router, model: AHV-Holding-DEV, headroomTokens: 16384 }
+                    - { provider: ahv-router, model: Grok-SuperHeavy, headroomTokens: 16384 }
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
