@@ -500,6 +500,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   } catch (error) {
     if (!resumed || emitLock.session !== undefined
       || !(error instanceof Error) || !('code' in error) || error.code !== 'WORKING_DIRECTORY_UNAVAILABLE') throw error
+    await persistence?.checkWriteCompatibility?.(SessionId(targetId))
     reportMissingSessionDirectory(io, targetId, checkedDirectory, config.output)
   } finally {
     disposeStream?.()

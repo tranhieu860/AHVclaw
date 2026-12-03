@@ -29,12 +29,12 @@ function fixture(t, name, bytes) {
   const dir = join(home, '.dsh', 'sessions', '_no-cwd', 'frames')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, name), bytes)
-  return (...args) => {
+  return (status, ...args) => {
     const child = spawnSync(process.execPath, [adapter, 'sessions', ...args, '--json'], {
       env: { ...process.env, HOME: home, DSH_HOME: join(home, '.dsh') },
       encoding: 'utf8',
     })
-    assert.equal(child.status, 0, child.stderr)
+    assert.equal(child.status, status, child.stderr)
     return JSON.parse(child.stdout)
   }
 }
@@ -45,7 +45,7 @@ for (const [encoding, name, bytes] of [
   ['multiple Zstandard frames', 'session.v4.jsonl.zstd', multi],
 ]) {
   test(`sessions show counts each row once in ${encoding}`, t => {
-    const show = fixture(t, name, bytes)('show', 'frames')
+    const show = fixture(t, name, bytes)(0, 'show', 'frames')
     assert.equal(show.turns, 3)
     assert.equal(show.assistant_messages, 3)
     assert.equal(show.events, 10)
@@ -61,7 +61,19 @@ for (const [kind, bytes, diagnostic] of [
   ['corrupt checksum', badChecksum, /frame at byte \d+ failed validation/],
 ]) {
   test(`sessions list reports ${kind}`, t => {
-    const result = fixture(t, 'session.v4.jsonl.zstd', bytes)('list')
+    const result = fixture(t, 'session.v4.jsonl.zstd', bytes)(0, 'list')
     assert.match(result.sessions[0].error, diagnostic)
+  })
+}
+
+for (const [name, bytes, diagnostic] of [
+  ['session.v4.jsonl', header + '{bad JSON}\n', /corrupt JSONL session log at row 2/],
+  ['session.v4.jsonl.zstd', badChecksum, /frame at byte \d+ failed validation/],
+]) {
+  test(`sessions show distinguishes damaged ${name} from an absent ID`, t => {
+    const run = fixture(t, name, bytes)
+    assert.match(run(1, 'show', 'frames').message, diagnostic)
+    assert.match(run(1, 'show', 'absent').message, /session not found: absent/)
+    assert.match(run(0, 'list').sessions[0].error, diagnostic)
   })
 }

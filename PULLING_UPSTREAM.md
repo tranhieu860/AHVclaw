@@ -241,11 +241,18 @@ phục hồi. Giữ các cây đã kích hoạt đến khi reader dùng chúng t
   doctor và tệp do người dùng tạo trước khi mở ghi. Sao lưu Session SQLite
   bằng snapshot nhất quán trước nâng schema 1 → 3. Lùi SQLite dùng bộ DB
   schema cũ đã sao lưu, gồm sidecar nếu có, hoặc bản sao JSONL đã kiểm qua cầu.
-- Tiến lại sau khi lùi. Khi v0 được ghi mới hơn thế hệ đã nâng,
-  `ahv run --resume` dừng trước khi mở ghi và giữ cả tên lẫn byte của hai
-  thế hệ. Sao lưu giữ mtime (`cp -a`, `rsync -a`), soát phần lượt riêng của
-  từng thế hệ trên bản sao và chọn cách khôi phục trước khi mở phiên bằng
-  bot hoặc web. Giữ các tệp `.superseded-*` từ các lần chạy trước nếu có.
+- Tiến lại sau khi lùi. Với kho JSONL, giữ tất cả các thế hệ và mtime
+  (`cp -a`, `rsync -a`). Khi mở ghi, bot, headless và Web tiếp tục trên
+  thế hệ cao nhất nếu các thế hệ giữ lại khớp tiền tố sau khi di trú.
+  Mtime mới hơn ở tệp cũ không ngăn nối khi lịch sử vẫn khớp.
+  Catalog của con sinh sau khi nâng vẫn ở đúng vị trí trong log hiện hành.
+  Nếu lịch sử rẽ nhánh, bot báo soát lịch sử ở cả text và JSONL, kể cả khi
+  thư mục dự án đã mất. Giữ nguyên tên, byte và mtime, rồi đối chiếu các lượt
+  riêng của mỗi thế hệ trên bản sao trước khi mở ghi.
+- `ahv sessions show/list` chỉ đọc tệp tên chuẩn có mtime mới nhất
+  theo độ chính xác của hệ tệp. Khi mtime bằng nhau, ưu tiên thế hệ cao hơn,
+  rồi bản nén. `show` trả lỗi đọc khi log hỏng và báo thiếu phiên khi
+  không tìm thấy ID. `list` ghi lỗi kèm đường dẫn trong mục tương ứng.
 - Máy chỉ từng chạy lõi 0.2 (không có farm `~/.dsh/profiles/node_modules`) lùi
   về tag 0.1: updater gói bot (từ bản có `warm_ahv_cli_profile_for_user`) chạy
   `ahv models list` + `ahv version` bằng user bot để lõi 0.1 dựng farm trước khi

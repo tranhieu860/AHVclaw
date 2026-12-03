@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionId, SessionHeader } from '@deepseek-ai/dsh-session'
-import { SessionFormatUnsupportedError, SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionFormatUnsupportedError, SessionGenerationConflictError, SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -21,12 +21,12 @@ afterEach(async () => {
 })
 
 describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', (compression) => {
-  async function fixture() {
+  async function fixture(requireCompatibleGenerations = false) {
     const root = await mkdtemp(join(tmpdir(), 'dsh-catalog-migration-'))
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
-    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    await ctx.plugin(JsonlSessionPersistence, { root, compression, requireCompatibleGenerations })
     const parent = brandString<SessionId>('parent')
     const header = { type: 'session', version: 3, id: parent, createdAt: 1, isSeeded: false, delegationDepth: 0 }
     async function write(id: string, events: unknown[], child = false, version = 3) {
@@ -48,6 +48,23 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     }
     return { root, ctx, parent, header, descriptor, write, read }
   }
+
+  it('accepts a later own catalog while comparing every stored predecessor event', async () => {
+    const f = await fixture(true)
+    const first = { type: 'turn/start', seq: 0, time: 2, data: { turn: 1 } }
+    const last = { type: 'turn/end', seq: 1, time: 3, data: { turn: 1, reason: { kind: 'completed' } } }
+    const later = { type: 'feedback/record', seq: 2, time: 4, data: {} }
+    const catalog = { type: 'subagent/catalog', seq: 3, time: 5,
+      data: { version: 3, childId: 'child', childCreatedAt: 2, mode: 'continuable', label: 'old child', name: 'child' } }
+    await f.write(f.parent, [first, last])
+    await f.write(f.parent, [first, last, later, catalog], false, 4)
+    await f.write('child', [f.descriptor], true, 4)
+    const writer = await f.ctx.sessionPersistence.open(f.parent, 'write')
+    try { expect((await writer.read()).events).toEqual([first, last, later, catalog]) } finally { await writer.close() }
+
+    await f.write(f.parent, [first, { ...last, data: { turn: 1, reason: { kind: 'stopped' } } }])
+    await expect(f.ctx.sessionPersistence.open(f.parent, 'write')).rejects.toBeInstanceOf(SessionGenerationConflictError)
+  })
 
   it.each(['read', 'write'] as const)('refuses foreign native V4 delivery through %s access', async (access) => {
     const f = await fixture()

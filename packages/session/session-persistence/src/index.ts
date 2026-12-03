@@ -198,6 +198,13 @@ export abstract class SessionPersistence extends Service {
   abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
 
   /**
+   * Check configured write-history requirements without claiming ownership or changing storage.
+   * @param id - the stored session to check.
+   * @returns resolves when retained history meets the backend's requirements.
+   */
+  checkWriteCompatibility?(id: SessionId): Promise<void>
+
+  /**
    * Flush every active write handle owned by this service instance in one
    * durability barrier: each handle's routed live events drain durably and
    * its session materializes, exactly as that handle's own

@@ -43,6 +43,8 @@ it.each(['none', 'zstd'] as const)('checks retained history before write open (%
       return [name, await readFile(path), (await stat(path, { bigint: true })).mtimeNs]
     }))
     const before = await snapshot()
+    await expect(ctx.sessionPersistence.checkWriteCompatibility?.(id)).rejects.toBeInstanceOf(SessionGenerationConflictError)
+    expect(await snapshot()).toEqual(before)
     await expect(ctx.sessionPersistence.open(id, 'write')).rejects.toBeInstanceOf(SessionGenerationConflictError)
     expect(await snapshot()).toEqual(before)
 
@@ -51,6 +53,9 @@ it.each(['none', 'zstd'] as const)('checks retained history before write open (%
     await utimes(legacy, 30, 30)
     await utimes(current, 20, 20)
     const legacyBefore = await readFile(legacy)
+    const compatible = await snapshot()
+    await ctx.sessionPersistence.checkWriteCompatibility?.(id)
+    expect(await snapshot()).toEqual(compatible)
     const writer = await ctx.sessionPersistence.open(id, 'write')
     const nextTurn = { ...turnStart, seq: SessionSeq(2), time: 4, data: { turn: 2 } }
     try { await writer.append([nextTurn]) } finally { await writer.close() }
