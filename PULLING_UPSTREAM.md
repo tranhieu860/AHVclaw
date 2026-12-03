@@ -22,19 +22,20 @@ Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-gui
   16.384 token dư địa compaction. Khi đổi sang model không có cấu hình riêng,
   compaction lấy dư địa từ cửa sổ và giới hạn đầu ra của đích.
 - Kho mặc định tiếp tục ghi JSONL `session.v4`. Bản lùi dùng bản cầu
-  `bridge-023a3-events-fix1` trên v0.2.115 để đọc `workspace-root/change`, `team/mode`,
-  `action-cards/decision`, `subagent/catalog` payload v3 có tên subagent và
-  header `origin: "side"`. Bản cầu cũng đọc `team/task` v2 có `task.ownerName`
-  để bảng việc nhóm vẫn hiện được sau khi lùi. Với profile dùng SQLite
-  làm kho chính, chuẩn bị bản sao trước khi schema tự nâng từ 1 lên 3.
-- Phiên từng đổi thư mục bằng công cụ `working_directory` sẽ mở ở thư mục gốc
-  đã lưu. Lõi mới dành việc đổi thư mục cho thao tác của Host. Schedule giữ
-  lịch cũ khi đọc và ghi schema 2 kể từ lần thay đổi đầu tiên. Sao lưu kho
-  Schedule trước khi thử để còn đường lùi.
-- Node được hỗ trợ là `^24.22.3 || >=26.13.1`, pnpm 11.28.5. Gói prebuilt chứa
-  mã dựng và native addon. Khi chạy, wrapper dùng Node trên PATH của tiến
-  trình bot/web. `ahv doctor` đọc `engines.node` của lõi đang cài. Xác nhận cả
-  Node và glibc của máy trước khi chọn kênh thử.
+  `bridge-023a3-events-fix2`, ghim commit
+  `d272d56a08ab283621c638c270e865e93915927e` trên v0.2.115 làm mốc
+  tương thích đọc/ghi. Nó nhận `workspace-root/change`, `team/mode`,
+  `action-cards/decision`, `subagent/catalog` payload v3 có tên subagent,
+  header `origin: "side"` và `team/task` v2 có `task.ownerName`.
+  Nhánh `codex/cx-1683-fix5-t891-bridge` kế thừa mốc này và bổ sung cổng bot
+  resume ở commit `321496842c41eb92d71c5c32d0fdf0592378d477`.
+- Khi nối phiên trên lõi mới, ưu tiên workspace cuối còn dùng được và quay
+  về thư mục gốc khi workspace đó đã mất. Schedule giữ lịch cũ khi đọc và
+  ghi schema 2 kể từ lần thay đổi đầu tiên. Sao lưu kho Schedule trước khi thử.
+- Node được hỗ trợ là `^24.22.3 || >=26.13.1`, pnpm 11.28.5. Wrapper ưu tiên
+  Node riêng đúng pin rồi thử Node trên PATH. `ahv doctor` kiểm `engines.node`
+  của lõi đang chạy. Bộ cài độc lập chỉ cấp Node riêng khi PATH không đạt.
+  Bộ cập nhật gói bot cấp đúng pin trước kích hoạt ngay cả khi PATH đạt.
 - Web giữ thương hiệu AHV, cổng đăng nhập ngoài trên loopback và kiểm tra
   Host/Origin. Auth/gửi log về DeepSeek và hai đường giọng nói cloud mới đều tắt
   trong profile AHV. Giữ kho subscriptions và các pin plugin của v0.2.115,
@@ -159,21 +160,51 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
    HOME tạm cần `~/.cache/ms-playwright` trỏ tới Chromium 1234 thì công cụ trình duyệt mới chạy.
    Chạy `--resume` phiên thật bằng đúng user bot (`sudo -u ahvproxy`, HOME tạm) — dưới
    user khác lượt chạy sẽ lỗi `EACCES … AHV-ahvclaw/.git` dù phiên đã khôi phục được.
-4. **Phiên cũ phải tiếp tục được**: chép kho phiên thật (`~ahvproxy/.dsh/sessions`)
-   vào thư mục tạm và cho khôi phục thử qua catalog của lõi mới — 0 phiên chính
-   bị từ chối. Lõi mới để nguyên tệp phiên cũ (tạo `session.vN.jsonl.zstd`
-   bên cạnh), nên lùi bản vẫn đọc được — nhưng các lượt chạy trên lõi mới
-   không hiện ra khi đã lùi.
-5. **Lùi bản đọc được phiên do lõi mới ghi**: chép một phiên vừa có lượt dùng công cụ
-   (và một phiên có `working_directory` đổi thư mục) sang cây của tag lùi về rồi
-   `ahv run --resume`. Sự kiện mới không `ignorable` làm bản cũ từ chối cả phiên
-   ("unknown to this harness and not marked ignorable").
+4. **Phiên cũ phải tiếp tục được**. Trên bản sao kho phiên, kiểm catalog và
+   resume qua lõi mới. Kiểm cả vị trí và nội dung của tệp thế hệ gốc sau nâng.
+5. **Lùi bản và tiến lại**. Trên bản sao, tạo fork thường/lồng từ alpha.3, nối
+   vào JSONL thường/nén qua cầu đã ghim, rồi đọc lại trên alpha.3. Kiểm riêng
+   `ahv run --resume` và một tool trong sandbox của bản cầu. Cổng đọc/ghi
+   persistence và cổng bot resume có điều kiện khác nhau.
 6. `/etc/default/ahv-web` mọi máy: `AHV_WEB_BIND_HOST` là địa chỉ cụ thể (lõi 0.2.1
    từ chối `0.0.0.0`/`::`).
 7. Plugin bị lõi mới tắt vì `peerDependencies`: wrapper gọi
    `scripts/prod/ahv-plugin-grants.mjs` cấp miễn trừ đúng `tên@bản` mà bản
    phát hành đóng gói, cho đúng phiên bản dsh — nên chỉ phát hành sau khi
    bước 3 chạy thật các plugin đó.
+
+## Lần nâng đầu của CLI cài độc lập từ v0.2.115
+
+Chạy installer của commit đích từ một checkout kiểm định riêng **trước lần
+pull đầu tiên**. Wrapper đã phát hành ở v0.2.115 gọi `git pull --ff-only` trên
+cây đang chạy trước bước dựng. Nếu dựng lỗi, Git và manifest có thể đi trước
+wrapper, bản dựng và `AHV_VERSION`. Dùng quy trình dưới đây cho cả cài theo
+nhánh và cài detached từ tag cũ. Dừng thao tác update song song của wrapper cũ.
+
+```bash
+# Điền SHA đầy đủ đã soát, ref đích đã duyệt và checkout nguồn riêng.
+installer=$(mktemp)
+git -C "$approved_checkout" show "$approved_sha:scripts/prod/install.sh" > "$installer" &&
+  AHV_BRANCH="$approved_ref" AHV_EXPECT_SHA="$approved_sha" bash "$installer"
+```
+
+Giữ `AHV_HOME` và `AHV_BIN` của lần cài ban đầu nếu chúng dùng đường dẫn tùy
+chỉnh. Installer dùng origin của checkout đang cài, kiểm đích trước khi dựng
+và yêu cầu fast-forward khi đích là nhánh. Dùng nhánh đã duyệt để các lần
+`ahv update` tiếp theo có upstream. Cài từ một tag đích sẽ ở detached HEAD.
+Nếu wrapper cũ đã pull, đối chiếu Git, `AHV_VERSION` và bản dựng, rồi phục hồi
+bản sao cùng revision trước khi chạy quy trình. Với CLI do gói bot quản lý,
+dùng đường cập nhật gói đã được soát ở #1689.
+
+Bộ cài giữ `$AHV_HOME/src` của checkout ban đầu. Sau lần nâng, cây đang chạy
+ở `$AHV_HOME/.current/src`. Adapter đã chạy giữ cây của release nó đã mở.
+Trong lúc nâng từ v0.2.115, tránh khởi chạy wrapper cũ vì nó tra đường adapter
+khi đến bước dispatch. Wrapper mới đã ghim cây và adapter vật lý. Tệp cục bộ chưa track và chưa ignore được mang sang nếu
+đích còn chỗ cho nó. Bộ cài mang sang `.env` ở gốc để giữ cấu hình CLI, và
+giữ các tệp ignore khác trong checkout cũ. Gói prebuilt bỏ qua `.env`. Cất riêng bản sao
+cấu hình và dữ liệu trước khi nâng. Nếu phiên cài bị ngắt, chạy lại cùng
+installer. Nó lấy khóa và dùng `.install-pending` cùng đích thực trên đĩa để
+phục hồi. Giữ các cây đã kích hoạt đến khi reader dùng chúng thoát.
 
 ## Phát hành + lùi
 
@@ -197,18 +228,24 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
   cầu mở và nối tiếp được phiên 0.2.1, rồi 0.2.1 mở lại phiên đó được (26/10, #48).
   Bản thật phải khai báo ba sự kiện trong `SessionEventMap` và sinh lại catalog
   (`pnpm run gen-persistence-catalog`), không sửa tay tệp sinh.
-- **Lùi từ 0.2.3-alpha.3**: đưa bản cầu rc.3 lên kênh phù hợp trước khi thử lõi
-  mới. Bản cầu đọc các hàng V4 và side conversation kể trên. Với SQLite làm
-  kho chính, đường lùi dùng bản sao schema cũ đã giữ trước khi nâng.
-- Lùi: `promote.sh <tag cũ>` hoặc nút *Lùi* trên CMS (chỉ trong các bản ≥ sàn);
-  trên máy, updater lật `~/.ahv/src` về `versions/<tag cũ>`. Phiên đã nâng vẫn đọc được ở bản cũ
-  (xem bước 4), nhưng các lượt chạy trên lõi mới không có ở bản cũ.
-- Tiến lại sau khi lùi: `ahv run --resume` thấy log cũ ghi sau bản đã nâng thì
-  cất bản đã nâng (`session.vN….superseded-<ts>`, không xoá) và để lõi mới nâng
-  lại từ log cũ — giữ lượt làm lúc lùi, mất lượt làm trên lõi mới trước khi lùi.
-  Web mở phiên không qua đường này: mở phiên trên web trước khi bot resume thì
-  lõi mới dùng bản đã nâng cũ và các lượt lúc lùi bị che. Quy tắc dựa vào mtime
-  — chép kho phiên sang máy khác phải giữ mtime (`cp -a`, `rsync -a`).
+- **Lùi từ 0.2.3-alpha.3**. Ghim tag lùi vào SHA cầu đã duyệt. Mốc fix2
+  `d272d56a08ab283621c638c270e865e93915927e` nhận các fork V4 thông thường
+  và lồng có sự kiện kế thừa. Với cổng bot resume vòng 5, đối chiếu
+  `321496842c41eb92d71c5c32d0fdf0592378d477` trong hồ sơ #20. Sandbox của cầu vẫn cần thư mục gốc trong header.
+  Khi thư mục đó mất và workspace mới còn, runner vòng 5 báo
+  `bridge_workspace_unavailable` và giữ khả năng nối lại cùng ID trên lõi
+  hoặc sau khi khôi phục thư mục gốc.
+- Diễn tập trên bản sao đã dừng ghi. Updater gói chọn tag lùi đã ghim và giữ
+  sàn kênh. Bộ cài độc lập có thể trỏ lại `.current` về release vật lý đã
+  kiểm, dưới khóa `.install.lock`. Kiểm SHA, `AHV_VERSION`, wrapper, adapter,
+  doctor và tệp do người dùng tạo trước khi mở ghi. Sao lưu Session SQLite
+  bằng snapshot nhất quán trước nâng schema 1 → 3. Lùi SQLite dùng bộ DB
+  schema cũ đã sao lưu, gồm sidecar nếu có, hoặc bản sao JSONL đã kiểm qua cầu.
+- Tiến lại sau khi lùi. Khi v0 được ghi mới hơn thế hệ đã nâng,
+  `ahv run --resume` dừng trước khi mở ghi và giữ cả tên lẫn byte của hai
+  thế hệ. Sao lưu giữ mtime (`cp -a`, `rsync -a`), soát phần lượt riêng của
+  từng thế hệ trên bản sao và chọn cách khôi phục trước khi mở phiên bằng
+  bot hoặc web. Giữ các tệp `.superseded-*` từ các lần chạy trước nếu có.
 - Máy chỉ từng chạy lõi 0.2 (không có farm `~/.dsh/profiles/node_modules`) lùi
   về tag 0.1: updater gói bot (từ bản có `warm_ahv_cli_profile_for_user`) chạy
   `ahv models list` + `ahv version` bằng user bot để lõi 0.1 dựng farm trước khi

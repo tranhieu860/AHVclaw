@@ -3,6 +3,7 @@
 set -e
 FORK="__AHV_SRC__"
 INSTALL_SOURCE=""
+INSTALL_BIN=""
 BIN="apps/cli/src/bin.ts"
 PATCH="$FORK/packages/bundle/ahv/cordis.patch.yml"
 PATCH_WEB="$FORK/packages/bundle/ahv/cordis.patch.web.yml"
@@ -163,7 +164,9 @@ web_auth_mode() {
   printf '%s\n' "$mode"
 }
 
-if [ -n "$INSTALL_SOURCE" ]; then
+if [ -n "$INSTALL_BIN" ]; then
+  AHV_BOT="$INSTALL_BIN/ahv-bot.mjs"
+elif [ -n "$INSTALL_SOURCE" ]; then
   AHV_BOT="$FORK/../bin/ahv-bot.mjs"
 else
   AHV_BOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/ahv-bot.mjs"

@@ -5,8 +5,8 @@
 # Usage: scripts/prod/build-prebuilt.sh <tag> <output-dir> [source-dir]
 #   output-dir on the reference machine is /srv/ahvclaw.com/releases/ahv-cli —
 #   the CLI product's channel on ahvclaw.com, never a path under bot.ahvclaw.com.
-#   source-dir defaults to /home/ahvproxy/.ahv/src (resolved through symlinks),
-#   which must already be at <tag> with a baked AHV_VERSION.
+#   source-dir defaults to the active CLI of /home/ahvproxy/.ahv. It must
+#   already be at <tag> with a baked AHV_VERSION.
 #
 # Writes <output-dir>/ahv-cli-<tag>-<platform>.tar.zst and merges the platform
 # entry into <output-dir>/manifest.json, recording the glibc the archive needs
@@ -18,7 +18,9 @@ set -euo pipefail
 
 tag="${1:?tag}"
 out="${2:?output dir}"
-src="${3:-/home/ahvproxy/.ahv/src}"
+default_src="/home/ahvproxy/.ahv/src"
+if [ -L /home/ahvproxy/.ahv/.current ]; then default_src="/home/ahvproxy/.ahv/.current/src"; fi
+src="${3:-$default_src}"
 src="$(readlink -f "$src")"
 
 case "$(uname -m)" in
@@ -124,7 +126,8 @@ mkdir -p "$out"
 file="ahv-cli-$tag-$platform.tar.zst"
 tmp="$out/.$file.part"
 # --strip-components=1 on the way in expects one top-level directory.
-tar -C "$(dirname "$src")" --exclude="$(basename "$src")/.git" -cf - "$(basename "$src")" \
+tar -C "$(dirname "$src")" --exclude="$(basename "$src")/.git" --exclude="$(basename "$src")/.env" \
+  -cf - "$(basename "$src")" \
   | zstd -T0 -3 -q -o "$tmp" --force
 sha="$(sha256sum "$tmp" | cut -d' ' -f1)"
 size="$(stat -c %s "$tmp")"

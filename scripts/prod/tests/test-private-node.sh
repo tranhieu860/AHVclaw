@@ -146,7 +146,7 @@ if ! PATH="$scratch/minimal" bash "$wrapper" update > "$scratch/update-path.log"
   cat "$scratch/update-path.log"
   exit 1
 fi
-test "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
+test "$(git -C "$AHV_HOME/.current/src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
 grep -Fx 'system pnpm install --prefer-offline' "$CALLS"
 grep -Fx 'system pnpm run build' "$CALLS"
 if grep -q '^unexpected curl' "$CALLS"; then cat "$CALLS"; exit 1; fi
@@ -180,7 +180,7 @@ SH
 chmod +x "$runtime/corepack"
 : > "$CALLS"
 PATH="$scratch/minimal" SYSTEM_NODE_UNAVAILABLE=1 EXPECTED_NODE="$runtime/node" bash "$wrapper" update
-test "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
+test "$(git -C "$AHV_HOME/.current/src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
 grep -Fx 'private corepack pnpm install --prefer-offline' "$CALLS"
 grep -Fx 'private corepack pnpm run build' "$CALLS"
 test "$(command -v node)" = "$scratch/bin/node"
@@ -195,11 +195,17 @@ case "$(uname -m)" in
   *) exit 1 ;;
 esac
 # The release manifest and the unpacked source must carry the same pin.
+src="$AHV_HOME/.current/src"
 mkdir -p "$src/node_modules" "$scratch/prebuilt"
 cp "$prod/node-pin.json" "$src/scripts/prod/node-pin.json"
 cp "$prod/ahv-wrapper.sh" "$src/scripts/prod/ahv-wrapper.sh"
 printf 'v0.2.999\n' > "$src/AHV_VERSION"
+printf 'FIXTURE_LOCAL_SETTING=local\n' > "$src/.env"
 bash "$prod/build-prebuilt.sh" v0.2.999 "$scratch/prebuilt" "$src"
+zstd -dc "$scratch/prebuilt/ahv-cli-v0.2.999-$arch.tar.zst" | tar -tf - > "$scratch/packed-files"
+if grep -Fxq src/.env "$scratch/packed-files"; then echo 'FAIL: prebuilt carries user .env'; exit 1; fi
+echo 'PASS: prebuilt excludes the checkout-local .env'
+
 zstd -dc "$scratch/prebuilt/ahv-cli-v0.2.999-$arch.tar.zst" | tar -xOf - src/scripts/prod/node-pin.json > "$scratch/packed-pin"
 cmp "$prod/node-pin.json" "$scratch/packed-pin"
 python3 - "$scratch/packed-pin" "$scratch/prebuilt/manifest.json" <<'PY_PIN'

@@ -521,9 +521,12 @@ esac
 ''')
         git.chmod(0o755)
         (prod / 'install.sh').write_text('''#!/bin/sh
-mkdir -p "$AHV_HOME/bin"
+mkdir -p "$AHV_HOME/bin" "$AHV_HOME/src" "$AHV_HOME/target/src"
+ln -sfn "$AHV_HOME/target" "$AHV_HOME/.current"
+test -z "${AHV_FORK+x}" || exit 1
 cat > "$AHV_HOME/bin/ahv" <<'CLI'
 #!/bin/sh
+test "$AHV_FORK" = "$AHV_HOME/target/src" || exit 1
 case "$1" in
   --version) echo 'ahv v0.2.101';;
   doctor) printf '%s\\n' "$AHV_TEST_DOCTOR";;
@@ -538,6 +541,7 @@ chmod +x "$AHV_HOME/bin/ahv"
             (prod / 'tests' / name).write_text('exit 0\n')
         (prod / 'tests' / 'test-subscriptions-keep-session.mjs').write_text('process.exit(0)\n')
         (prod / 'build-prebuilt.sh').write_text('''#!/bin/sh
+test "$3" = "$AHV_BUILD_HOME/target/src" || exit 1
 mkdir -p "$2"
 printf '{"version":"%s","packages":{}}' "$1" > "$2/$1.json"
 printf bytes > "$2/ahv-cli-$1-linux-x64.tar.zst"
@@ -547,7 +551,8 @@ printf bytes > "$2/ahv-cli-$1-linux-x64.tar.zst"
         for tag in ['v0.2.90', 'v0.2.91', 'v0.2.98', 'v0.2.99', 'v0.2.100']:
             self.release(tag)
         env = dict(self.env, AHV_RELEASE_DIR=str(self.channel),
-                   AHV_BUILD_HOME=str(self.root / 'build'), AHV_BUILD_USER=str(os.getuid()))
+                   AHV_BUILD_HOME=str(self.root / 'build'), AHV_BUILD_USER=str(os.getuid()),
+                   AHV_FORK=str(self.root / 'live'))
         # id -un must agree with BUILD_USER; no sudo/account switch is allowed.
         identity = self.bin / 'id'
         identity.write_text(f'#!/bin/sh\necho {os.getuid()}\n')

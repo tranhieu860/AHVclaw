@@ -51,17 +51,13 @@ SH
 cat > "$scratch/bin/mv" <<'SH'
 #!/usr/bin/env bash
 set -eu
-if [ "${FAIL_STEP:-}" = persistent-src ] && [ "${*: -1}" = "$AHV_HOME/src" ]; then
-  echo 'EIO: all renames to the source path' >&2
-  exit 46
-fi
-if [ "${FAIL_STEP:-}" = publish ] && [ "${*: -1}" = "$AHV_HOME/src" ]; then
-  source="${@: -2:1}"
-  if [[ "$source" == */release.*/src ]] ||
-    { [ -L "$source" ] && [[ "$(readlink "$source")" == */release.*/src ]]; }; then
-    echo 'EIO: publishing source pointer' >&2
-    exit 44
-  fi
+if [ "${FAIL_STEP:-}" = publish ]; then
+  case "${@: -2:1}:${*: -1}" in
+    */build:"$AHV_HOME/src"|*/next:"$AHV_HOME/.current")
+      echo 'EIO: publishing source pointer' >&2
+      exit 44
+      ;;
+  esac
 fi
 case "${FAIL_STEP:-}:${*: -1}" in
   wrapper:"$AHV_HOME/bin/ahv"|adapter:"$AHV_HOME/bin/ahv-bot.mjs")
@@ -127,7 +123,6 @@ reject() {
     build) grep -F 'EIO: writing build output' "$scratch/failure" ;;
     readiness) grep -F 'apps/cli/lib/bin.js' "$scratch/failure" ;;
     publish) grep -F 'EIO: publishing source pointer' "$scratch/failure" ;;
-    persistent-src) grep -F 'EIO: all renames to the source path' "$scratch/failure" ;;
     wrapper|adapter) grep -F "EIO: publishing $phase" "$scratch/failure" ;;
   esac
 }
@@ -152,16 +147,10 @@ for mode in update reinstall; do
   done
 done
 legacy_retry="${1:-update}"
-if [ "$legacy_retry" = reinstall ]; then
-  reject reinstall persistent-src
-  test -d "$src/.git"
-  sed -n '1,6p' "$scratch/v1" > "$scratch/expected-legacy"
-  snapshot | sed -n '1,6p' > "$scratch/restored-legacy"
-  cmp "$scratch/expected-legacy" "$scratch/restored-legacy"
-  "$cli" doctor | grep -F 'v1:'
-  echo 'PASS: the old CLI remains callable when subsequent renames to src also fail'
-fi
 invoke "$legacy_retry"
+test ! -L "$src"
+test "$(git -C "$src" rev-parse HEAD)" = "$one"
+src="$AHV_HOME/.current/src"
 expect_release v2
 echo "PASS: legacy $legacy_retry retry activates one ready release"
 

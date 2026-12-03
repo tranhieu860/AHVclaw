@@ -14,9 +14,9 @@ fails=0
 check() { # name, pattern
   if grep -q -- "$2" "$SCRIPT"; then printf '  PASS  %s\n' "$1"; else printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); fi
 }
-check 'build env pins AHV_FORK to the build tree' 'AHV_FORK="$BUILD_HOME/src"'
+check 'build env pins AHV_FORK to the build tree' 'BUILD_ENV+=(AHV_FORK="$BUILD_SOURCE")'
 check 'build env pins DSH_HOME to the build tree' 'DSH_HOME="$BUILD_HOME/dsh"'
-check 'build uses the pinned env' 'run_as env \\'
+check 'build uses the pinned env' 'run_as env -u AHV_FORK \\'
 for step in '"$smoke" --version' '"$smoke" doctor' 'smoke-run.sh" "$smoke"' '"$smoke" login usage'; do
   line="$(grep -F "$step" "$SCRIPT" | head -1)"
   if printf '%s' "$line" | grep -q 'BUILD_ENV\[@\]'; then
@@ -32,7 +32,7 @@ if grep -q 'rollback; fail "smoke: ahv run failed' "$SCRIPT"; then
 else
   printf '  FAIL  a failed ahv run does not stop the release\n'; fails=$((fails + 1))
 fi
-for guard in 'test-browser-playwright.sh" "$BUILD_HOME/src" --strict' 'test-no-telemetry.sh" "$BUILD_HOME/src" --strict'; do
+for guard in 'test-browser-playwright.sh" "$BUILD_SOURCE" --strict' 'test-no-telemetry.sh" "$BUILD_SOURCE" --strict'; do
   line="$(grep -F "$guard" "$SCRIPT" | head -1)"
   if printf '%s' "$line" | grep -q 'run_as env "${BUILD_ENV\[@\]}"'; then
     printf '  PASS  build guard runs strict in the builder env: %s\n' "${guard%%\"*}"

@@ -68,6 +68,7 @@ echo 'PASS: unsupported Node leaves source and lib untouched'
 
 set_engine "=$node_version"
 bash "$scratch/bin/ahv" update
-test "$(git -C "$scratch/src" rev-parse HEAD)" = "$(git -C "$scratch/origin" rev-parse HEAD)"
+test "$(git -C "$scratch/.current/src" rev-parse HEAD)" = "$(git -C "$scratch/origin" rev-parse HEAD)"
+test "$(git -C "$scratch/src" rev-parse HEAD)" = "$before"
 test "$(cat "$PNPM_CALLS")" = "$(printf 'install\nrun')"
 echo 'PASS: supported Node fast-forwards and reaches install/build'

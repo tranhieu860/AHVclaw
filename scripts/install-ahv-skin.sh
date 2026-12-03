@@ -79,33 +79,24 @@ fi
 
 # Skin Center's browser catalog includes only the built-in skins listed by
 # the package manifest. Keep the AHV files in the built-in trust scope.
-python3 - "$WANT" "${targets[@]}" <<'PY'
-import json
-import os
-import stat
-import sys
-from pathlib import Path
-from tempfile import NamedTemporaryFile
-
-version, *targets = sys.argv[1:]
-for manifest in {Path(target, "package.json").resolve() for target in targets}:
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    files = data.get("files")
-    if data.get("version") != version or not isinstance(files, list) or "skins/ahv" in files:
-        continue
-    files.append("skins/ahv")
-    pending = NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False)
-    tmp = Path(pending.name)
-    try:
-        with pending:
-            json.dump(data, pending, ensure_ascii=False, indent=2)
-            pending.write("\n")
-        tmp.chmod(stat.S_IMODE(manifest.stat().st_mode))
-        # Replacing the inode avoids editing a pnpm store hard link elsewhere.
-        os.replace(tmp, manifest)
-    finally:
-        tmp.unlink(missing_ok=True)
-PY
+node - "$WANT" "${targets[@]}" <<'JS'
+const { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs')
+const { dirname, join } = require('node:path')
+const [version, ...targets] = process.argv.slice(2)
+for (const manifest of new Set(targets.map(target => realpathSync(join(target, 'package.json'))))) {
+  const data = JSON.parse(readFileSync(manifest, 'utf8'))
+  if (data.version !== version || !Array.isArray(data.files) || data.files.includes('skins/ahv')) continue
+  data.files.push('skins/ahv')
+  const stage = mkdtempSync(join(dirname(manifest), '.ahv-skin-'))
+  try {
+    const pending = join(stage, 'package.json')
+    writeFileSync(pending, JSON.stringify(data, null, 2) + '\n')
+    chmodSync(pending, statSync(manifest).mode & 0o7777)
+    // Replacing the inode avoids editing a pnpm store hard link elsewhere.
+    renameSync(pending, manifest)
+  } finally { rmSync(stage, { recursive: true, force: true }) }
+}
+JS
 
 # 3. Seed the selection before the patch becomes visible to a running Host.
 # Keep a deliberate choice from the user.
@@ -120,23 +111,20 @@ fi
 # inserts, and `[]` is the empty placeholder shipped with a fresh profile.
 PATCH="$PROFILE/cordis.patch.yml"
 if [ -d "$PROFILE" ]; then
-  python3 - "$PATCH" <<'PY'
-import sys, pathlib
-path = pathlib.Path(sys.argv[1])
-text = path.read_text(encoding="utf-8") if path.exists() else ""
-if "web-ui-skin-center" in text:
-    print("[ahv-skin] patch row đã có")
-    raise SystemExit
-# Drop the empty-list placeholder — a document cannot be both [] and a list of
-# entries, and leaving it makes the YAML parse to an empty tree.
-kept = [ln for ln in text.splitlines() if ln.strip() != "[]"]
-kept.append("")
-kept.append("# AHV brand: load the skin center so the \"ahv\" skin (logo + \"AHV Harness\")")
-kept.append("# applies. Which skin is active lives in $DSH_HOME/skin-center-active.json.")
-kept.append("- insert:")
-kept.append("    - id: web-ui-skin-center")
-kept.append("      name: '@linxin666/dsh-client-ui-skin-center'")
-path.write_text("\n".join(kept).lstrip("\n") + "\n", encoding="utf-8")
-print("[ahv-skin] patch row → " + str(path))
-PY
+  node - "$PATCH" <<'JS'
+const { existsSync, readFileSync, writeFileSync } = require('node:fs')
+const path = process.argv[2]
+const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+if (text.includes('web-ui-skin-center')) {
+  console.log('[ahv-skin] patch row đã có')
+} else {
+  // A document cannot contain both the empty-list placeholder and patch rows.
+  const lines = text.trimEnd().split(/\r?\n/).filter(line => line.trim() !== '[]')
+  lines.push('', '# AHV brand: load the skin center so the "ahv" skin (logo + "AHV Harness")',
+    '# applies. Which skin is active lives in $DSH_HOME/skin-center-active.json.',
+    '- insert:', '    - id: web-ui-skin-center', "      name: '@linxin666/dsh-client-ui-skin-center'")
+  writeFileSync(path, lines.join('\n').replace(/^\n+/, '') + '\n')
+  console.log('[ahv-skin] patch row → ' + path)
+}
+JS
 fi

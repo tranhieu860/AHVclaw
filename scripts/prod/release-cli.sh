@@ -117,10 +117,9 @@ fi
 BUILD_ENV=(
   AHV_HOME="$BUILD_HOME"
   AHV_BIN="$BUILD_HOME/bin-link"
-  AHV_FORK="$BUILD_HOME/src"
   DSH_HOME="$BUILD_HOME/dsh"
 )
-if ! run_as env \
+if ! run_as env -u AHV_FORK \
     "${BUILD_ENV[@]}" \
     AHV_REPO_URL="file://$FORK" AHV_BRANCH="$next" AHV_CLI_VERSION="$next" NO_COLOR=1 \
     PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 \
@@ -129,6 +128,12 @@ if ! run_as env \
   rollback
   fail "build failed (log: /tmp/ahv-release-build-$next.log)"
 fi
+
+# A reused builder retains its original checkout at src.
+BUILD_SOURCE="$BUILD_HOME/src"
+if [ -L "$BUILD_HOME/.current" ]; then BUILD_SOURCE="$BUILD_HOME/.current/src"; fi
+BUILD_SOURCE="$(run_as readlink -e -- "$BUILD_SOURCE")" || { rollback; fail "cannot resolve built source"; }
+BUILD_ENV+=(AHV_FORK="$BUILD_SOURCE")
 
 # Smoke: the built tree must report the tag, pass doctor, answer a real
 # `ahv run`, and answer the quota lookup with a well-formed document.
@@ -153,16 +158,16 @@ fi
 log "smoke run: $runverdict"
 # The browser plugin loads the hoisted playwright; a lockfile shift once moved it
 # off the Chromium every host already has and broke browser_open everywhere.
-run_as env "${BUILD_ENV[@]}" bash "$FORK/scripts/prod/tests/test-browser-playwright.sh" "$BUILD_HOME/src" --strict \
+run_as env "${BUILD_ENV[@]}" bash "$FORK/scripts/prod/tests/test-browser-playwright.sh" "$BUILD_SOURCE" --strict \
   || { rollback; fail "smoke: browser playwright mismatch"; }
 # dsh 0.2 would upload session logs to DeepSeek on feedback; the build must ship with it off.
-run_as env "${BUILD_ENV[@]}" bash "$FORK/scripts/prod/tests/test-no-telemetry.sh" "$BUILD_HOME/src" --strict \
+run_as env "${BUILD_ENV[@]}" bash "$FORK/scripts/prod/tests/test-no-telemetry.sh" "$BUILD_SOURCE" --strict \
   || { rollback; fail "smoke: DeepSeek telemetry is not disabled"; }
 # auth.json is each host's master copy of its logins: the plugin this tree ships
 # must keep every provider's login through a failed refresh and through store
 # writes (patches/dsh-plugin-subscriptions.patch). A pin bump that lost the
 # patch stops here.
-run_as env "${BUILD_ENV[@]}" node "$FORK/scripts/prod/tests/test-subscriptions-keep-session.mjs" "$BUILD_HOME/src" \
+run_as env "${BUILD_ENV[@]}" node "$FORK/scripts/prod/tests/test-subscriptions-keep-session.mjs" "$BUILD_SOURCE" \
   || { rollback; fail "smoke: plugin subscriptions deletes logins from auth.json (patch missing?)"; }
 usage="$(run_as env "${BUILD_ENV[@]}" NO_COLOR=1 timeout 90 "$smoke" login usage --json 2>/dev/null || true)"
 python3 - "$usage" <<'PY' || { rollback; fail "smoke: login usage malformed"; }
@@ -185,7 +190,7 @@ export AHV_CHANNEL_LOCK_FD
 # floor; otherwise the manylinux_2_28 CI build (mirror-prebuilt.sh) is the
 # tag's one x64 archive, and the canary tries exactly that before a promote.
 AHV_PREBUILT_REQUIRE_GLIBC="${AHV_FLEET_GLIBC_FLOOR:-2.28}" \
-  bash "$FORK/scripts/prod/build-prebuilt.sh" "$next" "$RELEASE_DIR" "$BUILD_HOME/src" || { rollback; fail "prebuilt packaging failed"; }
+  bash "$FORK/scripts/prod/build-prebuilt.sh" "$next" "$RELEASE_DIR" "$BUILD_SOURCE" || { rollback; fail "prebuilt packaging failed"; }
 # Only the files we own: the rollout controller runs as root and may own
 # channels.json, and one EPERM here used to abort a release that had already
 # built and packaged.
