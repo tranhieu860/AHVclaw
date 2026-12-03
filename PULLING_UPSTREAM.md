@@ -22,7 +22,8 @@ Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-gui
   16.384 token dư địa compaction để đổi model trong phiên đang mở.
 - Kho mặc định tiếp tục ghi JSONL `session.v4`. Bản lùi dùng bản cầu
   `bridge-023a3-events` trên v0.2.115 để đọc `workspace-root/change`, `team/mode`,
-  `action-cards/decision` và header `origin: "side"`. Với profile dùng SQLite
+  `action-cards/decision`, `subagent/catalog` payload v3 có tên subagent và
+  header `origin: "side"`. Với profile dùng SQLite
   làm kho chính, chuẩn bị bản sao trước khi schema tự nâng từ 1 lên 3.
 - Phiên từng đổi thư mục bằng công cụ `working_directory` sẽ mở ở thư mục gốc
   đã lưu. Lõi mới dành việc đổi thư mục cho thao tác của Host. Schedule giữ
