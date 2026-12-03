@@ -92,6 +92,7 @@ export type ActivationResource =
     readonly structured: StructuredAttachment | undefined
     /** Latest live failure not superseded by a later committed turn ending. */
     failureAt: SessionLogOffset | undefined
+    diagnostic?: string
     /** Renewed when local settlement must recheck input. */
     poke: PromiseWithResolvers<void>
     /**
@@ -200,7 +201,7 @@ export function captureLocalResult(activation: LocalActivation): SubagentResult 
     if (captured !== undefined) return { output, stopReason, structured: captured.value }
     if (stopReason === 'completed') return { output, stopReason: 'error' }
   }
-  return { output, stopReason }
+  return { output, stopReason, ...activation.diagnostic === undefined ? {} : { diagnostic: activation.diagnostic } }
 }
 
 /** Serialize each durable child's delivery, release, and disposal. */

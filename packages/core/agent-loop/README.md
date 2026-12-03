@@ -139,7 +139,7 @@ If a turn ends before `step/start` because of a failure or a Stop that keeps the
 
 If the Goal driver rejects a returned round at the queue head, that wake ends with the remaining input still queued.
 
-Before closing a failed step, the driver records an error result for each unanswered assistant tool call. A recorded `tool/call` without a committed result receives `TOOL_OUTCOME_UNKNOWN`; a request without a call record receives `TOOL_NOT_STARTED`. Committed results remain intact, started dispatches settle before recovery, and the turn retains the original failure. These results let later requests use paired tool history without automatically retrying uncertain operations.
+Before closing a failed step, the driver records an error result for each unanswered assistant tool call. A recorded `tool/call` without a committed result receives `TOOL_OUTCOME_UNKNOWN`; a request without a call record receives `TOOL_NOT_STARTED`. Committed results remain intact, started dispatches settle before recovery, and the turn retains the original failure. These results let later requests use paired tool history without automatically retrying uncertain operations. The loop reconstructs confirmed tool-call results for those recovered claims, preserving their model-facing content and error information when the model emits the same call ID again.
 
 </details>
 

@@ -3,7 +3,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { ToolCallBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
-import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition, ToolExecutionResult } from './contracts.ts'
 import type { ToolStep } from './step.ts'
 
@@ -48,6 +48,12 @@ export interface ToolRegistry {
   getAll(scope?: ScopeKey): readonly ToolDefinition[]
 }
 
+/** Recorded dispatch and result for an earlier call in the same logical input. */
+export interface SettledToolCall {
+  readonly call: SessionEventMap['tool/call']
+  readonly result: SessionEvent<'tool/result'>
+}
+
 /** Raw model calls, with optional Agent ownership and model-step logging. */
 export interface ToolBatchInput {
   readonly calls: readonly ToolCallBlock[]
@@ -78,6 +84,8 @@ export interface ToolBatchInput {
   readonly log?: {
     readonly turn: number
     readonly step: number
+    /** Settled calls associated with the current input or its interrupted claims. */
+    readonly settledCalls?: ReadonlyMap<ToolCallId, SettledToolCall>
   }
 }
 

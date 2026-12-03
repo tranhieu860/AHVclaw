@@ -31,7 +31,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-session-query'
-import type {} from '@deepseek-ai/dsh-subagent'
+import type { DelegatedRequestReceipt } from '@deepseek-ai/dsh-subagent'
 // Optional service peers stay type-only so profiles can omit their packages.
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -382,6 +382,8 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   if (approvalPolicy !== undefined && approval?.overrideOf(agent.session) !== approvalPolicy) {
     setApprovalPolicy(agent.session, approvalPolicy)
   }
+  const subagents = ctx.get('subagents')
+  const releaseRequestTree = requestId === undefined ? undefined : subagents?.retainRequestTree(agent)
   const readState = async () => {
     if (requestId === undefined && config.sessionId === undefined) return {}
     const query = ctx.get('sessionQuery')
@@ -390,7 +392,8 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     if (requestId === undefined) {
       return { uncertainty: interruptedToolOutcome(observation.events, observation.inheritedEventCount) }
     }
-    let receipt = requestReceipt(observation.events, observation.inheritedEventCount, requestId)
+    const initial = requestReceipt(observation.events, observation.inheritedEventCount, requestId)
+    let receipt: DelegatedRequestReceipt | undefined = initial === undefined ? undefined : { ...initial, waitingFor: new Map() }
     if (receipt?.attempt !== undefined && observation.events.some(event => event.type === 'subagent/catalog' && event.seq >= observation.inheritedEventCount)) {
       const { delegatedRequestReceipt } = await import('@deepseek-ai/dsh-subagent')
       receipt = delegatedRequestReceipt(observation.events, observation.inheritedEventCount, requestId)
@@ -400,7 +403,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   if (requestId !== undefined) await sessions.flush(agent.session)
   const firstSeq = agent.session.seq
   const outcome: RunOutcome = { started: false, text: '', reason: undefined }
-  const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : undefined
+  const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd, ...requestId === undefined ? {} : { requestId } }) : undefined
   const stopReasoning = projection === undefined ? streamReasoning(ctx, agent, io.stderr) : undefined
   let failure: { error: unknown; atOffset: SessionLogOffset } | undefined
   const stopErrors = ctx.on('agent/error', ({ agent: subject, error }) => {
@@ -439,26 +442,39 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
           : [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find(message => message.id === receipt.message.id)
         if (receipt !== undefined && queued === undefined) throw new Error(`request "${requestId}" has no recoverable input`)
         agent.followup(queued ?? createUserMessage({ content: [{ type: 'text', text: task }], source }))
-        const subagents = ctx.get('subagents')
-        while (true) {
+        while (requestId === undefined) {
           await agent.whenIdle()
           const idleSeq = agent.session.seq
           // Child settlement can wake the parent before the child wait observes it.
           if (!await subagents?.waitForTreeWork(agent)
             && agent.status === 'idle' && agent.session.seq === idleSeq) break
         }
+        if (requestId !== undefined) await agent.whenIdle()
       }
     } finally {
-      stopReasoning?.()
+      if (requestId === undefined) stopReasoning?.()
     }
     await sessions.flush(agent.session)
-    if (failure !== undefined) throw failure.error
+    if (requestId === undefined && failure !== undefined) throw failure.error
     if (foldFailure !== undefined) throw foldFailure.error
     if (requestId !== undefined) {
+      let state = await readState()
+      while ((state.receipt?.waitingFor.size ?? 0) > 0) {
+        if (subagents === undefined || state.receipt === undefined) throw new Error('request needs a subagent settlement')
+        const before = agent.session.seq
+        await subagents.continueRequestTree(agent, state.receipt.waitingFor)
+        await agent.whenIdle()
+        await sessions.flush(agent.session)
+        state = await readState()
+        if (agent.session.seq === before && (state.receipt?.waitingFor.size ?? 0) > 0) {
+          throw new Error('request subagent settlement could not be recovered')
+        }
+      }
+      if (state.receipt?.attempt === undefined && failure !== undefined) throw failure.error
       outcome.started = false
       outcome.text = ''
       outcome.reason = undefined
-      for (const event of (await readState()).receipt?.attempt ?? []) summarize(outcome, event)
+      for (const event of state.receipt?.attempt ?? []) summarize(outcome, event)
     }
     if (projection === undefined) io.stdout.write(outcome.text + '\n')
     else projection.finish(outcome.text, outcome.reason)
@@ -467,6 +483,8 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     }
     io.exit(outcome.reason?.kind === 'completed' ? 0 : 1)
   } finally {
+    if (requestId !== undefined) stopReasoning?.()
+    releaseRequestTree?.()
     stopErrors()
     stopTerminals()
     stopOutcome()

@@ -13,6 +13,8 @@ export interface SessionRequestReceipt {
   readonly message: UserMessage
   /** Last settled attempt, including its answer, on this specific Session. */
   readonly attempt: readonly SessionEvent[] | undefined
+  /** Earlier attempts that recovered the same input before the latest one. */
+  readonly earlierAttempts?: readonly (readonly SessionEvent[])[]
   /** Where the original message is parked, if it is still queued. */
   readonly pending: 'next-turn' | 'next-step' | undefined
   /** The original message belongs to an open turn. */
@@ -35,6 +37,7 @@ export function requestReceipt(
     else if (!inherited.has(input.id) && requestIdOf(input) === requestId) message ??= input
   }
   let attempt: readonly SessionEvent[] | undefined
+  const earlierAttempts: Array<readonly SessionEvent[]> = []
   let start: number | undefined
   let claimed = false
   for (const event of events) {
@@ -59,7 +62,10 @@ export function requestReceipt(
         if (own) claimed ||= event.data.id === message?.id
         break
       case 'turn/end':
-        if (own && claimed && start !== undefined) attempt = events.slice(start, event.seq + 1)
+        if (own && claimed && start !== undefined) {
+          if (attempt !== undefined) earlierAttempts.push(attempt)
+          attempt = events.slice(start, event.seq + 1)
+        }
         claimed = false
         start = undefined
         break
@@ -68,7 +74,7 @@ export function requestReceipt(
   if (message === undefined) return undefined
   const id = message.id
   const pending = (['next-turn', 'next-step'] as const).find(target => queues[target].some(input => input.id === id))
-  return { message, attempt, pending, active: start !== undefined && claimed }
+  return { message, attempt, ...earlierAttempts.length === 0 ? {} : { earlierAttempts }, pending, active: start !== undefined && claimed }
 }
 
 /**

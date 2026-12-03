@@ -30,6 +30,7 @@ import type { ComposerBlocks } from './contract/composer-blocks.ts'
 import type {
   DraftAttachmentId, DraftAttachmentSerializationResult, SessionInputResolver, SubmitAttachment, SubmitOutcome,
 } from './contract/input.ts'
+import type { DraftSubmission } from './input/draft-submission.ts'
 import type { InputSubmitMode } from './contract/composer-submission.ts'
 
 /**
@@ -243,6 +244,7 @@ export class ConversationController extends Service implements IConversation {
    * @param mode - queue or steer delivery selected by composer policy.
    * @param signal - optional cancellation for the complete Host admission.
    * @param accept - called when the Host confirms durable admission.
+   * @param draftSubmission - identity of this tab’s current draft admission.
    * @returns the Host admission outcome; local attachment preparation failures reject.
    */
   async sendSession(
@@ -252,6 +254,7 @@ export class ConversationController extends Service implements IConversation {
     mode: InputSubmitMode,
     signal?: AbortSignal,
     accept?: () => void,
+    draftSubmission?: DraftSubmission,
   ): Promise<SubmitOutcome> {
     const attachments = this.resolveDraftAttachments(attachmentIds)
     if (attachments.length !== attachmentIds.length) {
@@ -292,7 +295,8 @@ export class ConversationController extends Service implements IConversation {
       }),
     )
     const previous = this.unconfirmedPrompts.get(session)
-    const retry = previous?.text === text && previous.mode === mode
+    const retry = previous !== undefined && (draftSubmission === undefined || previous.submission.requestId === draftSubmission.requestId)
+      && previous.text === text && previous.mode === mode
       && previous.attachmentIds.length === attachmentIds.length
       && attachmentIds.every((id, index) => id === previous.attachmentIds[index]) ? previous : undefined
     const retire = (settlement: PendingSubmissionRetirement): void => {
@@ -301,6 +305,7 @@ export class ConversationController extends Service implements IConversation {
     }
     const ownership: UnconfirmedPrompt['ownership'] = retry?.ownership ?? { accepted: false }
     const submission = retry?.submission ?? session.beginSubmission({
+      ...draftSubmission === undefined ? {} : { requestId: draftSubmission.requestId },
       mode,
       text,
       attachments: pendingAttachments,
@@ -328,11 +333,13 @@ export class ConversationController extends Service implements IConversation {
     })
     if (!result.ok) {
       if (result.error.code === 'gateway/internal' || result.error.code === 'gateway/cancelled') remember()
+      else draftSubmission?.retire()
       return { kind: 'error' }
     }
     ownership.accepted = true
     if (ownership.retirement !== undefined) retire(ownership.retirement)
     accept?.()
+    draftSubmission?.retire()
     return { kind: 'success' }
   }
 

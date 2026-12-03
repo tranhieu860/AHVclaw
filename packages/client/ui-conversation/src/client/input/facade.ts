@@ -11,7 +11,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { SessionEventLikeEntry, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
+import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import {
   createSnapshotStore, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
@@ -27,6 +27,7 @@ import type {
 } from '../contract/draft-editor.ts'
 import type { InputSubmitMode, MessageSubmission, MessageSubmissionState } from '../contract/composer-submission.ts'
 import type { ComposerBlock } from '../contract/composer-blocks.ts'
+import { DraftSubmissionState, type DraftSubmission } from './draft-submission.ts'
 import { serializeDraftPrompt } from './prompt.ts'
 import { SubmitMachine } from './machine.ts'
 import { resolveDraftInput, snapshotDraft } from '../draft.ts'
@@ -75,6 +76,7 @@ export interface SessionInputDeps {
     mode: InputSubmitMode,
     signal: AbortSignal,
     accept: () => void,
+    submission?: DraftSubmission,
   ): Promise<SubmitOutcome>
   /** Read the Session facts whose removal and subagent mode gate quote and reference insertion; absent permits both. */
   session?: (() => Pick<SessionSnapshot, 'removed' | 'subagent'>) | undefined
@@ -196,6 +198,7 @@ export class SessionInputShell implements SessionInput {
     submit: () => { this.submit('queue') },
   }
 
+  private draftSubmission: DraftSubmissionState | undefined
   private readonly core = new SubmitMachine()
   private readonly draftEditor: DraftEditorRuntime
   private get projection(): EditorProjection {
@@ -331,6 +334,17 @@ export class SessionInputShell implements SessionInput {
     this.pendingCommand = undefined
     this.commandRestore?.abort()
     this.commandRestore = undefined
+  }
+
+  /**
+   * Seed the already registered shell from its tab's pending send or the companion draft store.
+   * @param sessionId - Session whose composer owns the draft.
+   * @param draft - saved document when the tab has no pending submission.
+   */
+  restorePersistedDraft(sessionId: SessionId, draft: DraftSnapshot): void {
+    const submission = new DraftSubmissionState(sessionId)
+    this.setDraft(submission.draft ?? draft)
+    this.draftSubmission = submission
   }
 
   /** Current semantic document, stable until its content revision changes. */
@@ -828,6 +842,7 @@ export class SessionInputShell implements SessionInput {
   ): void {
     this.notifySubmission(attempt.submission)
     const { occurrences, quotes, attachmentIds } = attempt
+    const draftDocument = this.draftSnapshot
     const inputTriggers = this.deps.inputTriggers?.()
     const prompt = serializeDraftPrompt(snapshotDraft(draft, occurrences, undefined, quotes), async (source, ref) => {
       if (inputTriggers === undefined) throw new Error(`no serializer for reference source "${source}"`)
@@ -839,7 +854,13 @@ export class SessionInputShell implements SessionInput {
         this.settleSink(attempt, Promise.resolve({ kind: 'success' }))
         return
       }
-      this.settleSink(attempt, this.deps.defaultSink(text, attachmentIds, mode, attempt.signal, () => { this.acceptSink(attempt) }))
+      const submission = draftDocument === this.draftSnapshot
+        ? this.draftSubmission?.begin(draftDocument, attachmentIds, text, mode) : undefined
+      const accept = (): void => { this.acceptSink(attempt) }
+      const pending = submission === undefined
+        ? this.deps.defaultSink(text, attachmentIds, mode, attempt.signal, accept)
+        : this.deps.defaultSink(submission.text, attachmentIds, submission.mode, attempt.signal, accept, submission)
+      this.settleSink(attempt, pending)
     }
     if (!(prompt instanceof Promise)) { send(prompt); return }
     void prompt.then(send, (error: unknown) => { this.failSink(attempt, error) })
@@ -976,5 +997,6 @@ export class SessionInputShell implements SessionInput {
       this.lastPublishedDraft = draft
       this.persistDraft?.(draft)
     }
+    this.draftSubmission?.update(draft, this.attachmentIds)
   }
 }

@@ -16,7 +16,7 @@ import type { Agent, AgentOptions, CreateAgentOptions, ModelSelection, SessionRe
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, interruptedTurnClosers } from '@deepseek-ai/dsh-session'
 import type { Session, SessionId, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
@@ -50,6 +50,7 @@ import type { StructuredAttachment } from './structured.ts'
 import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import { AssistantOutputFold } from './assistant-output.ts'
+import { followDelegatedAttempt } from './request-receipt.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
 
 /** Inputs shared by model steering and human prompt delivery. */
@@ -157,6 +158,8 @@ export class SubagentManager {
   private readonly ownerCtx: Context
   /** Exact subagent tree roots whose host teardown has closed admission. */
   private readonly closingRoots = new Set<Agent>()
+  /** CLI roots with a caller waiting for the durable request receipt. */
+  private readonly receiptRoots = new Map<Agent, number>()
   /** Sibling names held by creations that have not committed their catalog entry. */
   private readonly names = new SiblingNameReservations()
   private draining = false
@@ -266,17 +269,30 @@ export class SubagentManager {
     await this.disposeRoots([...this.resident.values()], 'activation(s)')
   }
 
+  /** Keep a keyed CLI tree live until its associated work is settled. */
+  retainRequestTree(root: Agent): () => void {
+    this.receiptRoots.set(root, (this.receiptRoots.get(root) ?? 0) + 1)
+    return () => {
+      const remaining = (this.receiptRoots.get(root) ?? 1) - 1
+      if (remaining === 0) this.receiptRoots.delete(root)
+      else this.receiptRoots.set(root, remaining)
+    }
+  }
+
   /**
    * Join progressing subagent tree work for its root, leaving idle parked inboxes resident.
    * @param root - exact live subagent tree root; ordinary members return false.
+   * @param branches - optional child identities restricting the joined work.
    * @returns whether work was joined and the host must recheck root completion.
    */
-  async waitForTreeWork(root: Agent): Promise<boolean> {
+  async waitForTreeWork(root: Agent, branches?: ReadonlySet<SessionId>): Promise<boolean> {
     if (this.rootOf(root) !== root) return false
+    const belongs = (item: Activation): boolean => item.root === root
+      && (branches === undefined || branches.has(item.childId) || item.ancestors.some(id => branches.has(id)))
     let observed = false
     while (true) {
-      const pending = [...this.materializations].filter(item => item.root === root)
-      const children = [...this.resident.values()].filter(item => item.root === root)
+      const pending = branches === undefined ? [...this.materializations].filter(item => item.root === root) : []
+      const children = [...this.resident.values()].filter(belongs)
       observed ||= children.some(item => item.kind === 'local' && item.handle.agent.status !== 'idle')
       await Promise.all(children.flatMap(item => item.kind === 'local' ? [item.handle.agent.whenIdle()] : []))
       const waits: Promise<unknown>[] = pending.map(item => item.settled)
@@ -299,9 +315,82 @@ export class SubagentManager {
         continue
       }
       // A descendant can be published while whenIdle follows another child.
-      if ([...this.materializations].some(item => item.root === root && !pending.includes(item))
-        || [...this.resident.values()].some(item => item.root === root && !children.includes(item))) continue
+      if ((branches === undefined && [...this.materializations].some(item => item.root === root && !pending.includes(item)))
+        || [...this.resident.values()].some(item => belongs(item) && !children.includes(item))) continue
       return observed
+    }
+  }
+
+  /** Restore only the branches that owe a receipt, then join their live work. */
+  async continueRequestTree(parent: Agent, waiting: ReadonlyMap<SessionId, number>): Promise<void> {
+    const root = this.rootOf(parent)
+    for (const [childId, linkedAt] of waiting) {
+      await this.locks.run(childId, async () => {
+        const resident = this.resident.get(childId)
+        if (resident !== undefined) {
+          this.wakePendingInput(resident)
+          return
+        }
+        const queuedNotice = [...parent.inbox.nextTurn, ...parent.inbox.nextStep].find(message =>
+          message.source.kind === 'subagent-settled' && message.source.senderSessionId === childId)
+        if (queuedNotice !== undefined) {
+          if (parent.status === 'idle') {
+            parent.send(queuedNotice, parent.inbox.nextTurn.includes(queuedNotice) ? 'next-turn' : 'next-step', true)
+          }
+          return
+        }
+        // A live settlement may have reached the parent's log since the caller read its receipt.
+        using current = await this.requireSessionQuery().observeSession(parent.id, { projectionMode: 'none' })
+        if (current.events.some(event => event.seq > linkedAt && event.type === 'user/message'
+          && event.data.source.kind === 'subagent-settled' && event.data.source.senderSessionId === childId)) {
+          const terminal = current.events.at(-1)
+          if (terminal?.type !== 'turn/end' || terminal.data.reason.kind !== 'interrupted') return
+        }
+
+        const signal = new AbortController().signal
+        using source = await this.observeContinuation(childId, signal)
+        if (source.header.parentSession !== parent.id) {
+          throw new SubagentError(`subagent "${childId}" does not belong to this request's parent`, 'UNAUTHORIZED')
+        }
+        const events = [...source.events, ...interruptedTurnClosers(source.events)]
+        const start = events.findLastIndex(event => event.type === 'turn/start' && event.seq >= source.inheritedEventCount)
+        const last = start < 0 ? [] : events.slice(start)
+        const { attempt, waitingFor } = followDelegatedAttempt(events, source.inheritedEventCount, last)
+        const active = requireLocalActivation(await this.restoreTarget(root, childId, signal))
+        try {
+          const child = active.handle.agent
+          if (child.inbox.nextTurn.length + child.inbox.nextStep.length === 0) {
+            for (const event of attempt ?? []) foldLocalResult(active, event)
+            if (interruptedToolOutcome(attempt ?? []) !== undefined) {
+              active.failureAt = child.session.seq
+              active.diagnostic = 'TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result.'
+            } else if (start < 0) {
+              active.failureAt = child.session.seq
+              active.diagnostic = 'The delegated input could not be recovered from storage.'
+            }
+          }
+          if (waitingFor.size > 0) await this.continueRequestTree(child, waitingFor)
+          this.wakePendingInput(active)
+          this.accept(active)
+        } catch (error: unknown) {
+          await this.dispose(active).catch(() => undefined)
+          throw error
+        }
+      })
+    }
+    await this.waitForTreeWork(root, new Set(waiting.keys()))
+  }
+
+  /** Wake the oldest parked input through the ordinary driver without reinserting it. */
+  private wakePendingInput(activation: Activation): void {
+    if (activation.kind !== 'local' || activation.closing !== undefined) return
+    const agent = activation.handle.agent
+    if (agent.status !== 'idle') return
+    const queued = agent.inbox.nextTurn[0]
+    const message = queued ?? agent.inbox.nextStep[0]
+    if (message !== undefined) {
+      agent.send(message, queued === undefined ? 'next-step' : 'next-turn', true)
+      this.wake(activation)
     }
   }
 
@@ -425,7 +514,7 @@ export class SubagentManager {
         const child = requireLocalActivation(activation).handle.agent
         const childHeader = child.session.header
         const task = createAgentMessage(parent, agentAddress(this.pathOf(parent, ancestry.root), parent.id), spec.prompt)
-        return await this.submitMaterialized(
+        const messageId = await this.submitMaterialized(
           activation,
           spec.delivery !== 'caller'
             ? withResultDeliveryGuidance([...task.content])
@@ -437,6 +526,8 @@ export class SubagentManager {
             establishCatalogChild(parent.session, childHeader, descriptor, reservation.name)
           },
         )
+        if (spec.delivery !== 'caller' && this.receiptRoots.has(ancestry.root)) await child.ctx.sessions.flush(child.session)
+        return messageId
       })
       return { ...this.receipt(established), childId, messageId }
     })
@@ -1181,6 +1272,11 @@ export class SubagentManager {
           continue
         }
 
+        if (this.receiptRoots.has(activation.root)) {
+          const branches = new Set([...this.resident.values()]
+            .filter(item => item.ancestors.at(-1) === activation.childId).map(item => item.childId))
+          if (branches.size > 0 && await this.waitForTreeWork(activation.root, branches)) continue
+        }
         const finalSeq = activation.handle.agent.session.seq
         await this.flushFinalState(activation)
         const attempt = await this.locks.run<SettlementAttempt>(activation.childId, () => {
@@ -1261,6 +1357,10 @@ export class SubagentManager {
           await idle
           await this.flushFinalState(activation)
         }
+        if (this.receiptRoots.has(activation.root)) {
+          const reason = activation.work?.end?.data.reason
+          if (reason?.kind === 'error') activation.diagnostic ??= `${reason.error.code}: ${reason.error.message}`
+        }
         result = captureLocalResult(activation)
       }
     } catch (error: unknown) {
@@ -1331,7 +1431,7 @@ export class SubagentManager {
         parent.inject(message)
         return
       }
-      this.sendWaking(parent, message, parent.status === 'idle' ? 'queue' : 'steer')
+      this.sendWaking(parent, message, parent.status === 'idle' || this.receiptRoots.has(activation.root) ? 'queue' : 'steer')
     } catch (error: unknown) {
       this.ctx.logger.warn(
         `subagent "${activation.childId}" settlement notice was not delivered to its parent: `
@@ -1345,6 +1445,10 @@ export class SubagentManager {
     try {
       await activation.handle.agent.ctx.sessions.flush(activation.handle.agent.session)
     } catch (error: unknown) {
+      if (this.receiptRoots.has(activation.root)) {
+        activation.failureAt = activation.handle.agent.session.seq
+        activation.diagnostic = `The delegated result could not be confirmed in storage. ${errorChain(error)}`
+      }
       this.ctx.logger.warn(
         `subagent "${activation.childId}" best-effort final session flush failed; `
         + `the persisted state may be unavailable or stale on resume: ${errorChain(error)}`,
@@ -1439,7 +1543,7 @@ export class SubagentManager {
           if (target.closing !== undefined) return { closing: target.closing }
           messageId = this.submitAdmitted(target, content, options, root)
         }
-        if (callerRoot === undefined) await agent.ctx.sessions.flush(agent.session)
+        if (callerRoot === undefined || this.receiptRoots.has(root)) await agent.ctx.sessions.flush(agent.session)
         return { messageId }
       })
       if ('messageId' in result) return result.messageId

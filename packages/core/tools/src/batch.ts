@@ -11,11 +11,12 @@
  * @module dsh-tools/batch
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { ToolBatchExecutionError } from './registry.ts'
 import { TOOL_ABORTED_BEFORE_DISPATCH } from './contracts.ts'
-import type { ToolBatchInput, ToolBatchResult, ToolCallResult } from './registry.ts'
-import { createToolResultMessage, type ToolCallBlock } from '@deepseek-ai/dsh-llm'
-import type { SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { ToolBatchInput, ToolBatchResult, ToolCallResult, SettledToolCall } from './registry.ts'
+import { createToolResultMessage, type ToolCallBlock, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SessionSeq, type SessionEventMap, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolExecutionInput, ToolExecutionMode, ToolExecutionResult, ToolRunContext } from './contracts.ts'
 import type { ScheduledToolDispatch, ToolExecutionPipeline } from './pipeline.ts'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -30,7 +31,8 @@ interface PlannedCall {
 }
 
 /** Settled dispatch awaiting model-order finalization. */
-type Slot = ScheduledToolDispatch & { exec: ToolRunContext }
+type Slot = (ScheduledToolDispatch & { exec: ToolRunContext })
+  | { kind: 'recorded'; result: ToolExecutionResult; source: SessionSeq }
 
 /** One scheduler group outcome, including a drained cancellation. */
 interface GroupOutcome {
@@ -77,7 +79,7 @@ export async function executeToolBatch(input: ToolBatchInput, pipeline: ToolExec
       // Commit before classifying again so registry changes affect unstarted calls.
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
       const first = planned[next]!
-      const mode = pipeline.executionMode(first.exec).kind
+      const mode = settlement.has(first.block.id) ? 'exclusive' : pipeline.executionMode(first.exec).kind
       const group = mode === 'parallel' ? planned.slice(next) : [first]
       const outcome = await runGroup(
         pipeline, settlement, maxParallelToolCalls ?? DEFAULT_MAX_PARALLEL_TOOL_CALLS, group, mode, signal,
@@ -141,9 +143,9 @@ async function runGroup(
       const slot = slots[committed]
       if (slot === undefined) break
       const call = group[committed]
-      const result = await pipeline.complete(slot.exec, slot)
+      const result = slot.kind === 'recorded' ? slot.result : await pipeline.complete(slot.exec, slot)
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded index
-      settlement.commit(call!.block, result, callSeqs[committed])
+      settlement.commit(call!.block, result, callSeqs[committed], slot.kind === 'recorded' ? slot.source : undefined)
       concluded ||= result.concludesTurn === true
       committed++
     }
@@ -154,8 +156,13 @@ async function runGroup(
   const startCall = async (index: number): Promise<void> => {
     // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded index
     const call = group[index]!
-    callSeqs[index] = settlement.start(call.block)
     started++
+    const recorded = settlement.replay(call)
+    if (recorded !== undefined) {
+      slots[index] = { kind: 'recorded', ...recorded }
+      return
+    }
+    callSeqs[index] = settlement.start(call.block)
     const prepared = await pipeline.prepare(call.exec)
     throwSchedulerFailure()
     switch (prepared.kind) {
@@ -188,13 +195,16 @@ async function runGroup(
     }
   }
 
+  const groupIds = new Set<ToolCallId>()
   const fillPool = async (): Promise<void> => {
     while (!aborted && nextToStart < group.length && inFlight.size < maxParallelToolCalls) {
       // Re-read later modes after ordered commits so registry changes can create a barrier.
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
       const nextCall = group[nextToStart]!
       if (nextToStart > 0 && mode === 'parallel'
-        && pipeline.executionMode(nextCall.exec).kind !== 'parallel') break
+        && (groupIds.has(nextCall.block.id) || settlement.has(nextCall.block.id)
+          || pipeline.executionMode(nextCall.exec).kind !== 'parallel')) break
+      groupIds.add(nextCall.block.id)
       await startCall(nextToStart)
       nextToStart++
       throwSchedulerFailure()
@@ -245,6 +255,32 @@ class BatchSettlement {
 
   constructor(private readonly input: ToolBatchInput) {}
 
+  has(id: ToolCallId): boolean {
+    return this.input.log?.settledCalls?.has(id) === true
+  }
+
+  replay({ block, exec }: PlannedCall): { result: ToolExecutionResult; source: SessionSeq } | undefined {
+    const receipt: SettledToolCall | undefined = this.input.log?.settledCalls?.get(block.id)
+    if (receipt === undefined) return undefined
+    if (receipt.call.name !== block.name || !isDeepStrictEqual(parseArguments(receipt.call.arguments), exec.arguments)) {
+      const message = 'Tool call ID was already used with a different tool or arguments.'
+      return { source: receipt.result.seq, result: {
+        isError: true, content: [{ type: 'text', text: message }],
+        error: { message, info: { name: 'ToolCallConflictError', code: 'TOOL_CALL_ID_CONFLICT' } },
+      } }
+    }
+    const { message, error, meta } = receipt.result.data
+    const content = [...message.content]
+    const presentation = meta === undefined ? {} : { meta }
+    const result: ToolExecutionResult = message.isError
+      ? { isError: true, content, ...presentation, error: {
+        message: content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'),
+        ...error === undefined ? {} : { info: error },
+      } }
+      : { isError: false, value: null, content, ...presentation }
+    return { result, source: receipt.result.seq }
+  }
+
   start(block: ToolCallBlock): SessionSeq | undefined {
     if (this.input.log === undefined) return undefined
     const { agent, log: { turn, step } } = this.input
@@ -254,20 +290,32 @@ class BatchSettlement {
     }).seq
   }
 
-  commit(block: ToolCallBlock, result: ToolExecutionResult, callSeq: SessionSeq | undefined): void {
+  commit(
+    block: ToolCallBlock, result: ToolExecutionResult, callSeq: SessionSeq | undefined, recordedSource?: SessionSeq,
+  ): void {
     if (this.input.log !== undefined) {
       const { agent, log: { turn, step } } = this.input
       // oxlint-disable-next-line typescript/no-non-null-assertion -- ToolBatchInput requires agent whenever log is provided
-      agent!.session.append('tool/result', {
+      const { session } = agent!
+      const data: SessionEventMap['tool/result'] = {
         turn, step,
         message: createToolResultMessage({ callId: block.id, content: result.content, isError: result.isError }),
         ...result.error?.info ? { error: result.error.info } : {},
         ...result.meta !== undefined ? { meta: result.meta } : {},
-      }, {
-        surfaceOp: 'append',
-        // oxlint-disable-next-line typescript/no-non-null-assertion -- start records a call seq whenever this batch logs results
-        sourceEventSeqs: [callSeq!],
-      })
+      }
+      if (recordedSource === undefined) {
+        // oxlint-disable-next-line typescript/no-non-null-assertion -- each ordinary result has a matching start
+        session.append('tool/result', data, { surfaceOp: 'append', sourceEventSeqs: [callSeq!] })
+      } else {
+        // Every advertised call still gets a complete V4 lifecycle. This pair
+        // is published together and cites the result that settled it, without
+        // arming the pre-dispatch flush or invoking the tool pipeline.
+        const replaySeq = SessionSeq(session.seq)
+        session.append([
+          ['tool/call', { turn, step, callId: block.id, name: block.name, arguments: block.arguments }],
+          ['tool/result', data, { surfaceOp: 'append', sourceEventSeqs: [replaySeq, recordedSource] }],
+        ])
+      }
     }
     this.results.push({ callId: block.id, result })
     this.contexts.push(...result.additionalContexts ?? [])

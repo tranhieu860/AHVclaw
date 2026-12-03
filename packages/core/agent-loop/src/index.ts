@@ -25,7 +25,7 @@ import type {
 import { interruptedToolOutcome, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { interruptedTurnClosers, SessionLogOffset, SessionPreparation } from '@deepseek-ai/dsh-session'
-import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -167,6 +167,7 @@ interface AgentInitializationOptions {
   readonly agentOptions: AgentOptions
   readonly source: SessionStartSource
   readonly restoreInterrupted?: boolean
+  readonly receiptSeed?: readonly SessionEvent[] | undefined
   readonly stored?: StoredSession | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
@@ -574,7 +575,7 @@ export class AgentLoop extends Service implements AgentFactory {
         const created = machine = new ReactLoopAgent(
           loopCtx, id, agentOptions, session,
           projections,
-          lastTurn, abort.signal,
+          lastTurn, abort.signal, options.receiptSeed,
         )
         machineReady.resolve()
         // Adopt the scope on its original fiber so it cannot unload before teardown.
@@ -749,6 +750,7 @@ export class AgentLoop extends Service implements AgentFactory {
         setup: options.setup,
         signal: options.signal,
         source: 'startup',
+        receiptSeed: options.seed,
       })
     })()
     this.ownership.trackWrapper(published)
@@ -792,6 +794,7 @@ export class AgentLoop extends Service implements AgentFactory {
       let handle: SessionHandle | undefined
       let stored: StoredSession | undefined
       let preparation: SessionPreparation | undefined
+      let receiptSeed: readonly SessionEvent[] | undefined
       let restoreInterrupted = true
       try {
         try {
@@ -812,7 +815,7 @@ export class AgentLoop extends Service implements AgentFactory {
           const persisted = coldRead.events
           const closers = interruptedTurnClosers(persisted)
           if (closers.length > 0) await handle.append(closers)
-          const seed = [...persisted, ...closers]
+          const seed = receiptSeed = [...persisted, ...closers]
           restoreInterrupted = interruptedToolOutcome(seed, handle.inheritedEventCount) === undefined
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(id, {
             seed,
@@ -837,6 +840,7 @@ export class AgentLoop extends Service implements AgentFactory {
           signal: options.signal,
           source: 'resume',
           restoreInterrupted,
+          receiptSeed,
         })
       } finally {
         preparation?.[Symbol.dispose]()

@@ -78,7 +78,7 @@ import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
 
 export type {} from './catalog.ts'
-export { delegatedRequestReceipt } from './request-receipt.ts'
+export { delegatedRequestReceipt, type DelegatedRequestReceipt } from './request-receipt.ts'
 export type {} from './projection.ts'
 export * from './out-of-process.ts'
 export { AssistantOutputFold, finalAssistantOutput } from './assistant-output.ts'
@@ -369,6 +369,24 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   async waitForTreeWork(root: Agent): Promise<boolean> {
     return this.manager?.waitForTreeWork(root) ?? false
+  }
+
+  /**
+   * Keep descendant results and their parent turns owned by a CLI receipt.
+   * @param root - exact live CLI Agent.
+   * @returns release of this caller's interest.
+   */
+  retainRequestTree(root: Agent): () => void {
+    return this.requireManager().retainRequestTree(root)
+  }
+
+  /**
+   * Restore and join work that still owes the parent a settlement notice.
+   * @param root - exact live CLI Agent.
+   * @param waiting - child ids and the parent offsets that linked them.
+   */
+  async continueRequestTree(root: Agent, waiting: ReadonlyMap<SessionId, number>): Promise<void> {
+    await this.requireManager().continueRequestTree(root, waiting)
   }
 
   /**

@@ -1,7 +1,7 @@
 /** Recover a caller's answer from the same Session after its delegated work settles. @module */
 
-import { requestIdOf, requestReceipt, type SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { interruptedToolOutcome, requestReceipt, type SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
+import type { ToolCallId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {} from './catalog.ts'
 import type {} from './continuation-messages.ts'
@@ -21,7 +21,7 @@ function recipientOf(args: string): string | undefined {
 /**
  * Follow parent turns that consume a notice or relay from a child started
  * or messaged during the request. Each settlement closes that child's
- * association. A later user message closes the request's continuation window.
+ * association after the receiving turn has durably handled the notice.
  * @param events - ordered Session history.
  * @param inheritedEventCount - first event owned by this Session.
  * @param requestId - caller's request identity.
@@ -29,74 +29,113 @@ function recipientOf(args: string): string | undefined {
  */
 export function delegatedRequestReceipt(
   events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, requestId: string,
-): SessionRequestReceipt | undefined {
+): DelegatedRequestReceipt | undefined {
   const receipt = requestReceipt(events, inheritedEventCount, requestId)
-  if (receipt?.attempt === undefined) return receipt
+  if (receipt === undefined) return undefined
+  if (receipt.attempt === undefined) return { ...receipt, waitingFor: new Map() }
+  const first = receipt.earlierAttempts?.[0] ?? receipt.attempt
+  const rest = receipt.earlierAttempts === undefined ? [] : [...receipt.earlierAttempts.slice(1), receipt.attempt]
+  return { ...receipt, ...followDelegatedAttempt(events, inheritedEventCount, first, rest) }
+}
+
+/** Settled response and child work that still owes it a notice. */
+export interface DelegatedRequestReceipt extends SessionRequestReceipt {
+  readonly waitingFor: ReadonlyMap<SessionId, number>
+}
+
+/** Follow child notices for one attempt, including across unrelated parent turns. */
+export function followDelegatedAttempt(
+  events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, initial: readonly SessionEvent[],
+  retries: readonly (readonly SessionEvent[])[] = [],
+): Pick<DelegatedRequestReceipt, 'attempt' | 'waitingFor'> {
   const children = new Map<string, SessionId>()
-  const waiting = new Set<SessionId>()
-  const sends = new Map<ToolCallId, SessionId>()
-  let attempt = receipt.attempt
+  const waiting = new Map<SessionId, number>()
+  const sends = new Map<ToolCallId, { target: SessionId; step: number }>()
+  let attempt = initial
   let start: number | undefined
   let continued = false
+  const queues: Record<'next-turn' | 'next-step', UserMessage[]> = { 'next-turn': [], 'next-step': [] }
 
-  const linkChild = (event: SessionEvent, linked: Set<SessionId>): void => {
+  const claimed = (event: SessionEvent): UserMessage[] => {
+    if (event.type === 'user/message') return [event.data]
+    if (event.type !== 'agent/inbox/spliced') return []
+    const { target, start, removedCount, inserted, outcome } = event.data
+    const removed = queues[target].splice(start, removedCount ?? 0, ...inserted)
+    return outcome === 'canceled' ? [] : removed
+  }
+
+  const linkChild = (event: SessionEvent, linked: Map<SessionId, number>): void => {
     if (event.type === 'subagent/catalog') {
       const { childId } = event.data
       children.set(childId, childId)
       if ('name' in event.data) children.set(event.data.name, childId)
-      linked.add(childId)
+      linked.set(childId, event.seq)
     } else if (event.type === 'tool/call' && event.data.name === 'send_message') {
       const target = children.get(recipientOf(event.data.arguments) ?? '')
-      if (target !== undefined) sends.set(event.data.callId, target)
+      if (target !== undefined) sends.set(event.data.callId, { target, step: event.data.step })
     } else if (event.type === 'tool/result' && !event.data.message.isError) {
-      const target = sends.get(event.data.message.source.callId)
-      if (target !== undefined) linked.add(target)
+      const send = sends.get(event.data.message.source.callId)
+      const replayed = event.sourceEventSeqs?.some(seq => events[seq]?.type === 'tool/result') === true
+      if (!replayed && send?.step === event.data.step) linked.set(send.target, event.seq)
     }
   }
-  const settlementOf = (event: SessionEvent): SessionId | undefined => {
-    if (event.type === 'user/message' && event.data.source.kind === 'subagent-settled') {
-      return event.data.source.senderSessionId
-    }
-  }
-
   const initialStart = attempt[0]?.seq ?? 0
-  for (let offset = inheritedEventCount; offset < initialStart; offset++) {
+  for (let offset = 0; offset < initialStart; offset++) {
     const event = events[offset]
-    if (event?.type !== 'subagent/catalog') continue
+    if (event === undefined) break
+    claimed(event)
+    if (event.type !== 'subagent/catalog' || offset < inheritedEventCount) continue
     const { childId } = event.data
     children.set(childId, childId)
     if ('name' in event.data) children.set(event.data.name, childId)
   }
+
   for (const event of attempt) {
     linkChild(event, waiting)
-    const settled = settlementOf(event)
-    if (settled !== undefined) waiting.delete(settled)
+    for (const { source } of claimed(event)) {
+      if (source.kind === 'subagent-settled') waiting.delete(source.senderSessionId)
+    }
   }
 
-  const nextChildren = new Set<SessionId>()
+  const nextChildren = new Map<SessionId, number>()
+  const settled = new Set<SessionId>()
   const end = attempt.at(-1)?.seq ?? -1
-  for (let offset = end + 1; (waiting.size > 0 || continued) && offset < events.length; offset++) {
+  const retried = new Set<number | undefined>(retries.map(events => events[0]?.seq))
+  const lastRetry = retries.at(-1)?.at(-1)?.seq ?? end
+  for (let offset = end + 1; (waiting.size > 0 || offset <= lastRetry) && offset < events.length; offset++) {
     const event = events[offset]
     if (event === undefined) break
     if (event.type === 'turn/start') {
       start = offset
-      continued = false
+      continued = retried.has(event.seq)
       nextChildren.clear()
       sends.clear()
-    } else if (event.type === 'user/message') {
-      const { source } = event.data
-      if ((source.kind === 'user' || requestIdOf(event.data) !== undefined) && event.data.id !== receipt.message.id) break
-      if ((source.kind === 'subagent-settled' || source.kind === 'agent-message') && waiting.has(source.senderSessionId)) {
-        continued = true
-        if (source.kind === 'subagent-settled') waiting.delete(source.senderSessionId)
-      }
-    } else if (event.type === 'turn/end' && continued && start !== undefined) {
-      attempt = events.slice(start, offset + 1)
-      for (const child of nextChildren) waiting.add(child)
-      continued = false
-    } else {
-      linkChild(event, nextChildren)
+      settled.clear()
     }
+    for (const { source } of claimed(event)) {
+      if (start !== undefined && (source.kind === 'subagent-settled' || source.kind === 'agent-message')
+        && waiting.has(source.senderSessionId)) {
+        continued = true
+        if (source.kind === 'subagent-settled') settled.add(source.senderSessionId)
+      }
+    }
+    if (event.type !== 'turn/end') {
+      linkChild(event, nextChildren)
+      continue
+    }
+    if (continued && start !== undefined) {
+      const continuation = events.slice(start, offset + 1)
+      for (const [child, seq] of nextChildren) waiting.set(child, seq)
+      if (event.data.reason.kind !== 'interrupted') {
+        attempt = continuation
+        for (const child of settled) waiting.delete(child)
+      } else if (interruptedToolOutcome(continuation) !== undefined) {
+        return { attempt: continuation, waitingFor: new Map() }
+      } else if (retried.has(start)) {
+        attempt = continuation
+      }
+    }
+    start = undefined
   }
-  return { ...receipt, attempt }
+  return { attempt, waitingFor: waiting }
 }

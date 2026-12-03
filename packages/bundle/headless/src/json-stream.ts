@@ -29,6 +29,8 @@ export interface JsonSink {
 
 /** Tunables for {@link projectJsonRun}; every field defaults. */
 export interface JsonProjectionOptions {
+  /** Caller key for a run that publishes only its selected durable terminal. */
+  readonly requestId?: string
   /** Working directory reported by the opening `session` event. */
   cwd?: string
   /** Per-string and per-key byte cap; longer values are truncated and flagged. */
@@ -288,6 +290,7 @@ export function projectJsonRun(
         return
       }
       case 'turn/end':
+        if (options.requestId !== undefined) return
         void ctx.sessions.flushTurn(agent.session, event).then(() => {
           if (!disposed) write({ type: 'status', phase: 'turn_end', turn: event.data.turn, reason: event.data.reason })
         }).catch((error: unknown) => { ctx.logger.warn('headless: terminal could not be published', error) })
@@ -319,14 +322,15 @@ export function projectJsonRun(
     }
   }
 
-  write({ type: 'session', sessionId: agent.id, cwd: options.cwd ?? process.cwd() })
+  const identity = { sessionId: agent.id, ...options.requestId === undefined ? {} : { requestId: options.requestId } }
+  write({ type: 'session', ...identity, cwd: options.cwd ?? process.cwd() })
   const stopSession = ctx.on('session/event', onSessionEvent)
 
   return {
     finish(text: string, reason?: SessionEvent<'turn/end'>['data']['reason']): void {
       // The answer is the lossless terminal contract, so it is not truncated.
       if (disposed) return
-      sink.write(`${JSON.stringify({ type: 'final', sessionId: agent.id, reason: reason ?? null, text })}\n`)
+      sink.write(`${JSON.stringify({ type: 'final', ...identity, reason: reason ?? null, text })}\n`)
     },
     dispose(): void {
       disposed = true

@@ -359,6 +359,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let disposeStream: (() => void) | undefined
   let disposeErrors: (() => void) | undefined
   let disposeTerminals: (() => void) | undefined
+  let releaseRequestTree: (() => void) | undefined
 
   const workingDirectory = ctx.get('workingDirectory')
   const persistence = ctx.get('sessionPersistence')
@@ -416,6 +417,8 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         setup,
       })
 
+    const subagents = ctx.get('subagents')
+    if (config.requestId != null) releaseRequestTree = subagents?.retainRequestTree(agent)
     emitLock.session = agent.session
     disposeStream = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
       if (subject !== agent || frame.type !== 'chunk' || config.output !== 'jsonl') return
@@ -481,22 +484,35 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       const source = { kind: 'user' as const, ...config.requestId == null ? {} : { rpcId: config.requestId } }
       agent.followup(queued ?? createUserMessage({ content: [{ type: 'text', text: config.prompt }], source }))
       // A delegated completion notice can start another parent turn.
-      const subagents = ctx.get('subagents')
-      while (true) {
+      while (config.requestId == null) {
         await agent.whenIdle()
         const idleSeq = agent.session.seq
         if (!await subagents?.waitForTreeWork(agent)
           && agent.status === 'idle' && agent.session.seq === idleSeq) break
       }
+      if (config.requestId != null) await agent.whenIdle()
     }
     await sessions.flush(agent.session)
-    if (failure !== undefined) throw failure.error
+    if (config.requestId == null && failure !== undefined) throw failure.error
     if (config.requestId != null) {
+      let state = await readState()
+      while ((state.receipt?.waitingFor.size ?? 0) > 0) {
+        if (subagents === undefined || state.receipt === undefined) throw new Error('request needs a subagent settlement')
+        const before = agent.session.seq
+        await subagents.continueRequestTree(agent, state.receipt.waitingFor)
+        await agent.whenIdle()
+        await sessions.flush(agent.session)
+        state = await readState()
+        if (agent.session.seq === before && (state.receipt?.waitingFor.size ?? 0) > 0) {
+          throw new Error('request subagent settlement could not be recovered')
+        }
+      }
+      if (state.receipt?.attempt === undefined && failure !== undefined) throw failure.error
       turnState.lastTurnEndReason = null
       turnState.assistantFinals.length = 0
       translateState.inputTokens = 0
       translateState.outputTokens = 0
-      for (const event of (await readState()).receipt?.attempt ?? []) {
+      for (const event of state.receipt?.attempt ?? []) {
         if (event.type === 'assistant/message' || event.type === 'turn/end') observe(event)
       }
     }
@@ -505,7 +521,8 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
     const text = turnState.assistantFinals.at(-1)
     if (config.output === 'jsonl') {
       if (reason === 'completed') {
-        for (const final of turnState.assistantFinals) emit(io, { type: 'assistant_final', text: final })
+        const finals = config.requestId == null || text === undefined ? turnState.assistantFinals : [text]
+        for (const final of finals) emit(io, { type: 'assistant_final', text: final })
       }
       if (reason !== undefined && (reason !== 'completed' || text !== undefined)) {
         emit(io, {
@@ -562,6 +579,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
     disposeStream?.()
     disposeErrors?.()
     disposeTerminals?.()
+    releaseRequestTree?.()
     dispose()
   }
 }

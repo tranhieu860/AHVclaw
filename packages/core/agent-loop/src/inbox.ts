@@ -17,6 +17,12 @@ import type {
 } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
 
+/** Delegated work and settlement notices also retain their identity across interruption. */
+export function recoverableInput(message: UserMessage): boolean {
+  const kind: string = message.source.kind
+  return requestIdOf(message) !== undefined || kind === 'agent-message' || kind === 'subagent-settled'
+}
+
 const messages = z.array(z.custom<UserMessage>(
   value => typeof value === 'object' && value !== null && typeof Reflect.get(value, 'id') === 'string',
 )).readonly()
@@ -107,13 +113,13 @@ export const inboxProjectionDefinition = {
       case 'agent/inbox/spliced':
         return foldInboxSplice(state, event)
       case 'user/message':
-        if (requestIdOf(event.data) === undefined || state.claim.active.length === 0) return state
+        if (!recoverableInput(event.data) || state.claim.active.length === 0) return state
         return { ...state, logged: { ...state.logged, [event.data.id]: true } }
       case 'step/start':
         if (state.claim.pending.length === 0) return state
         return { ...state, claim: {
           ...state.claim, pending: [],
-          active: [...state.claim.active, ...state.claim.pending.filter(message => requestIdOf(message) !== undefined)],
+          active: [...state.claim.active, ...state.claim.pending.filter(recoverableInput)],
         } }
       case 'turn/end': {
         const { pending, active, interrupted } = state.claim
@@ -141,7 +147,7 @@ export const inboxProjectionDefinition = {
     viewSchema: inboxProjectionSchema as unknown as z.ZodType<InboxWireState>,
     view: ({ queues }) => toInboxWireState(queues),
   },
-  stateVersion: 4,
+  stateVersion: 5,
 } satisfies ProjectionDefinition<'inbox', InboxProjectionState>
 
 /**
