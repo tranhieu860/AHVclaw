@@ -21,7 +21,7 @@ git -C "$origin" init -q -b release
 printf '{"version":"0.2.3","engines":{"node":"=%s"}}\n' "$version" > "$origin/apps/cli/package.json"
 printf '{"packageManager":"pnpm@11.28.5"}\n' > "$origin/package.json"
 printf 'console.log("fixture CLI")\n' > "$origin/apps/cli/src/bin.ts"
-printf 'AHV_VERSION\n/apps/cli/lib/\n' > "$origin/.gitignore"
+printf 'AHV_VERSION\n/apps/cli/lib/\n/apps/cli/node_modules/\n/packages/bundle/ahv/lib/\n' > "$origin/.gitignore"
 cp "$prod/"{ahv-wrapper.sh,install.sh} "$origin/scripts/prod/"
 cat > "$origin/scripts/prod/ahv-bot.mjs" <<'JS'
 import { spawnSync } from 'node:child_process'
@@ -29,6 +29,8 @@ console.log(process.env.PATH)
 console.log(spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim())
 JS
 echo "{\"version\":\"$version\"}" > "$origin/scripts/prod/node-pin.json"
+mkdir -p "$origin/packages/bundle/ahv"
+printf '{"type":"module","exports":{"./bot-runner":"./lib/bot-runner.js"}}\n' > "$origin/packages/bundle/ahv/package.json"
 git -C "$origin" add .
 git -C "$origin" commit -qm installed
 git clone -q "$origin" "$src"
@@ -110,8 +112,10 @@ test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
 printf 'system pnpm %s\n' "$*" >> "$CALLS"
 if [ "$1" = --version ]; then echo 11.28.5; fi
 if [ "$1" = run ]; then
-  mkdir -p apps/cli/lib
+  mkdir -p apps/cli/lib apps/cli/node_modules/@ahvclaw packages/bundle/ahv/lib
   cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+  ln -s ../../../../packages/bundle/ahv apps/cli/node_modules/@ahvclaw/dsh-bundle-ahv
+  printf 'export function apply() {}\n' > packages/bundle/ahv/lib/bot-runner.js
 fi
 SH
 cat > "$scratch/bin/curl" <<'SH'
@@ -173,8 +177,10 @@ test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
 printf 'private corepack %s\n' "$*" >> "$CALLS"
 if [ "$2" = --version ]; then echo 11.28.5; fi
 if [ "$2" = run ]; then
-  mkdir -p apps/cli/lib
+  mkdir -p apps/cli/lib apps/cli/node_modules/@ahvclaw packages/bundle/ahv/lib
   cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+  ln -s ../../../../packages/bundle/ahv apps/cli/node_modules/@ahvclaw/dsh-bundle-ahv
+  printf 'export function apply() {}\n' > packages/bundle/ahv/lib/bot-runner.js
 fi
 SH
 chmod +x "$runtime/corepack"

@@ -69,6 +69,25 @@ PENDING="$AHV_HOME/.install-pending"
 
 path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+# The package updater publishes a version from versions/ via src. A standalone
+# .current can survive that transition, so it alone cannot establish ownership.
+check_standalone_source() {
+  local source
+  if path_exists "$AHV_HOME/.cli-publication"; then
+    fail "Updater gói đang có giao dịch tại $AHV_HOME. Hãy hoàn tất qua updater."
+  fi
+  if [ -L "$SRC" ]; then
+    source="$(readlink -m -- "$SRC")" || fail "Không xác định được cây source tại $SRC"
+    case "$source/" in
+      "$AHV_HOME/versions/"*) fail "Source đang do updater gói quản lý tại $source. Hãy nâng hoặc lùi bản qua updater." ;;
+    esac
+  fi
+  if grep -Fxq 'export AHV_CLI_TREE="$FORK"' "$WRAPPER_DIR/ahv" 2>/dev/null; then
+    fail "Wrapper đang do updater gói quản lý tại $WRAPPER_DIR/ahv. Hãy nâng hoặc lùi bản qua updater."
+  fi
+}
+check_standalone_source
+
 restore_entry() {
   local stage="$1" key="$2" path="$3"
   # A pending file is consumed only by a successful rename into place.
@@ -112,6 +131,7 @@ recover_publish() {
 if path_exists "$PENDING"; then
   log "Phục hồi lượt cài dở tại $AHV_HOME..."
   recover_publish || fail "Không phục hồi được. Giữ bản sao tại $PENDING."
+  check_standalone_source
 fi
 
 ACTIVE="$SRC"
@@ -573,7 +593,21 @@ bash -n "$wrapper"
 test -f "$source_stage/apps/cli/src/bin.ts" || fail "Thiếu apps/cli/src/bin.ts trong bản đã dựng"
 "$build_node" --check "$source_stage/apps/cli/lib/bin.js"
 "$build_node" "$source_stage/apps/cli/lib/bin.js" --version >/dev/null
+runner="$source_stage/packages/bundle/ahv/lib/bot-runner.js"
+test -f "$runner" || fail "Thiếu packages/bundle/ahv/lib/bot-runner.js trong bản đã dựng"
+"$build_node" --input-type=module - "$runner" "$source_stage/apps/cli/package.json" <<'JS' || fail "Không nạp được bot-runner.js trong bản đã dựng"
+import { realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+const [, , expected, cliManifest] = process.argv
+const resolved = createRequire(cliManifest).resolve('@ahvclaw/dsh-bundle-ahv/bot-runner')
+if (realpathSync(resolved) !== realpathSync(expected)) throw new Error('CLI resolves bot-runner.js outside the staged AHV bundle')
+const runner = await import(pathToFileURL(resolved).href)
+if (typeof runner.apply !== 'function') throw new Error('bot-runner.js must export apply')
+JS
 test -s AHV_VERSION
+
+check_standalone_source
 
 # Prepare rollback copies and the next entries before exposing the journal.
 # All public-path renames are within their respective parent filesystems.

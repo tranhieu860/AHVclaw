@@ -43,8 +43,12 @@ case "$1" in
       done
       test -e "$SYNC/continue"
     fi
-    mkdir -p apps/cli/lib
+    mkdir -p apps/cli/lib apps/cli/node_modules/@ahvclaw packages/bundle/ahv/lib
     cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+    ln -s ../../../../packages/bundle/ahv apps/cli/node_modules/@ahvclaw/dsh-bundle-ahv
+    if [ "${FAIL_STEP:-}" != missing-runner ]; then
+      printf 'export function apply() {}\n' > packages/bundle/ahv/lib/bot-runner.js
+    fi
     ;;
 esac
 SH
@@ -73,12 +77,13 @@ chmod +x "$scratch/bin/"{corepack,pnpm,mv,flock}
 export PATH="$scratch/bin:$PATH"
 
 origin="$scratch/origin"
-mkdir -p "$origin/apps/cli/src" "$origin/scripts/prod"
+mkdir -p "$origin/apps/cli/src" "$origin/scripts/prod" "$origin/packages/bundle/ahv"
 git -C "$origin" init -q -b release
 printf '{"packageManager":"pnpm@11.28.5","engines":{"node":">=22"}}\n' > "$origin/package.json"
 printf '{"version":"0.2.3","engines":{"node":">=22"}}\n' > "$origin/apps/cli/package.json"
 printf 'console.log("fixture CLI")\n' > "$origin/apps/cli/src/bin.ts"
-printf 'AHV_VERSION\n/apps/cli/lib/\n' > "$origin/.gitignore"
+printf 'AHV_VERSION\n/apps/cli/lib/\n/node_modules/\n/apps/cli/node_modules/\n/packages/bundle/ahv/lib/\n' > "$origin/.gitignore"
+printf '{"type":"module","exports":{"./bot-runner":"./lib/bot-runner.js"}}\n' > "$origin/packages/bundle/ahv/package.json"
 cp "$prod/"{ahv-wrapper.sh,install.sh} "$origin/scripts/prod/"
 printf '#!/bin/sh\n' > "$origin/scripts/prod/ahv-bot.mjs"
 release() {
@@ -122,6 +127,7 @@ reject() {
     deps) grep -F 'EIO: reading dependencies' "$scratch/failure" ;;
     build) grep -F 'EIO: writing build output' "$scratch/failure" ;;
     readiness) grep -F 'apps/cli/lib/bin.js' "$scratch/failure" ;;
+    missing-runner) grep -F 'packages/bundle/ahv/lib/bot-runner.js' "$scratch/failure" ;;
     publish) grep -F 'EIO: publishing source pointer' "$scratch/failure" ;;
     wrapper|adapter) grep -F "EIO: publishing $phase" "$scratch/failure" ;;
   esac
@@ -136,7 +142,7 @@ expect_release() {
 snapshot > "$scratch/v1"
 release v2
 for mode in update reinstall; do
-  for phase in deps build readiness wrapper adapter publish; do
+  for phase in deps build readiness missing-runner wrapper adapter publish; do
     reject "$mode" "$phase"
     snapshot > "$scratch/after"
     cmp "$scratch/v1" "$scratch/after"

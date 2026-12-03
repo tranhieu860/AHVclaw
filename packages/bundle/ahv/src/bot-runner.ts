@@ -14,10 +14,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import { hasSessionGenerationConflict } from './session-generation.ts'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -370,6 +372,18 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let checkedDirectory = config.cwd
 
   try {
+    const location = resumed ? (await persistence?.stat(SessionId(targetId)))?.location : undefined
+    if (location?.kind === 'jsonl' && await hasSessionGenerationConflict(dirname(location.path))) {
+      const message = 'Phiên có hai thế hệ log sau khi lùi bản. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.'
+      if (config.output === 'jsonl') {
+        emit(io, { type: 'error', code: 'internal_error', terminal: true, retry_after_sec: 0, message })
+      } else {
+        io.stderr.write(`ahv-bot: ${message}\n`)
+      }
+      io.exit(1)
+      return
+    }
+
     if (resumed && workingDirectory !== undefined && persistence !== undefined) {
       // Check a read-only snapshot before resume can migrate the log or repair an interrupted turn.
       const id = SessionId(targetId)

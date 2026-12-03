@@ -79,6 +79,7 @@ describe('bot-runner resume', () => {
           },
           workingDirectory,
           sessionPersistence: {
+            stat: async () => undefined,
             open: async (_id: string, access: string) => {
               effects.push(access)
               if (stored !== undefined) return stored.ctx.sessionPersistence.open(stored.session.id, 'read')

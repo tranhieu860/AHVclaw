@@ -4,12 +4,12 @@
 // on first open and keeps the source for rollback. The bot sizes the context of
 // a conversation from the path this returns, so reading the frozen v0 file after
 // an upgrade would report the conversation as it was on upgrade day.
-import { mkdtempSync, writeFileSync, utimesSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 
-const { currentSessionLog, hasSessionGenerationConflict } = await import(new URL('../ahv-bot.mjs', import.meta.url).href)
+const { currentSessionLog } = await import(new URL('../ahv-bot.mjs', import.meta.url).href)
 
 let passed = 0, failed = 0
 function check(name, fn) {
@@ -46,26 +46,6 @@ check('an uncompressed legacy log is still found', () => {
 check('after a rollback wrote the v0 log again, that log is the live one', () => {
   const d = dir('session.v4.jsonl.zstd', 'session.jsonl.zstd')
   assert.equal(currentSessionLog(d), join(d, 'session.jsonl.zstd'))
-})
-for (const suffix of ['', '.zstd']) {
-  check(`resume detects diverged generations and preserves both (${suffix || 'plain'})`, () => {
-    const names = [`session.v4.jsonl${suffix}`, `session.jsonl${suffix}`, 'session.lock']
-    const d = dir(...names)
-    const paths = names.map(name => join(d, name))
-    const before = paths.map(path => readFileSync(path))
-    assert.equal(hasSessionGenerationConflict(d), true)
-    assert.deepEqual(readdirSync(d).sort(), names.sort())
-    assert.deepEqual(paths.map(path => readFileSync(path)), before)
-  })
-}
-check('a normally migrated session is left alone', () => {
-  const d = dir('session.jsonl.zstd', 'session.v4.jsonl.zstd')
-  assert.equal(hasSessionGenerationConflict(d), false)
-  assert.deepEqual(readdirSync(d).sort(), ['session.jsonl.zstd', 'session.v4.jsonl.zstd'])
-})
-check('legacy-only and migrated-only sessions are left alone', () => {
-  assert.equal(hasSessionGenerationConflict(dir('session.jsonl.zstd')), false)
-  assert.equal(hasSessionGenerationConflict(dir('session.v4.jsonl.zstd')), false)
 })
 check('a directory with no log yields null', () => {
   assert.equal(currentSessionLog(dir('session.lock', 'notes.txt')), null)

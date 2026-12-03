@@ -26,7 +26,7 @@ import { createRequire } from 'node:module'
 import { setTimeout as waitForAuthLock } from 'node:timers/promises'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const FORK = process.env.AHV_FORK ?? resolvePath(HERE, '..', 'src')
+const FORK = process.env.AHV_FORK ?? process.env.AHV_CLI_TREE ?? resolvePath(HERE, '..', 'src')
 const DSH_HOME = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const SESSIONS_ROOT = join(DSH_HOME, 'sessions')
 const AHV_ENV_FILE = join(homedir(), '.ahv', 'env')
@@ -426,15 +426,6 @@ export function currentSessionLog(sessionPath) {
     }
   }
   return best === null ? null : best.path
-}
-
-/** Whether the old CLI has written the predecessor after migration. */
-export function hasSessionGenerationConflict(sessionPath) {
-  const generations = sessionLogGenerations(sessionPath)
-  const legacyTimes = generations.filter(gen => gen.version === 0).map(gen => gen.mtime)
-  const migratedTimes = generations.filter(gen => gen.version > 0).map(gen => gen.mtime)
-  return legacyTimes.length > 0 && migratedTimes.length > 0 &&
-    Math.max(...legacyTimes) > Math.max(...migratedTimes)
 }
 
 function findSessionFiles() {
@@ -2469,21 +2460,6 @@ function runBot(rawArgv) {
     ({ argv, env } = prepareBotEnv(rawArgv, { ...process.env, NO_COLOR: '1' }))
   } catch (e) {
     errJson('system_file_invalid', e.message, true, 0, 2)
-  }
-  const resumeAt = argv.indexOf('--resume')
-  const resumeId = resumeAt >= 0 ? argv[resumeAt + 1] : undefined
-  if (resumeId && /^[A-Za-z0-9._-]+$/.test(resumeId) && existsSync(SESSIONS_ROOT)) {
-    for (const project of readdirSync(SESSIONS_ROOT)) {
-      const dir = join(SESSIONS_ROOT, project, resumeId)
-      let conflicted
-      try {
-        conflicted = statSync(dir).isDirectory() && hasSessionGenerationConflict(dir)
-      } catch { /* not this project, or unreadable: dsh reports it */ }
-      if (conflicted) {
-        errJson('internal_error',
-          `Session "${resumeId}" có hai thế hệ log sau khi lùi bản. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.`)
-      }
-    }
   }
   const AHV_PATCH = join(FORK, 'packages/bundle/ahv/cordis.patch.yml')
   const BOT_PATCH = join(FORK, 'packages/bundle/ahv/cordis.patch.bot.yml')
