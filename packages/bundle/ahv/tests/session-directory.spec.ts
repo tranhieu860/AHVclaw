@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -73,6 +73,40 @@ describe('bot-runner resume', () => {
     expect(row).toMatchObject({ type: 'error', code: 'internal_error', terminal: true, reason: 'session_dir_missing' })
     expect(row!.message).toContain(gone)
     expect(botSeesMissingSession(row!.code as string, row!.message as string)).toBe(true)
+  })
+
+  it.each(['workspace-root/change', 'working-directory/change'])('keeps the session ID when %s names a live workspace', async (type) => {
+    const root = join(directory(), 'gone')
+    const current = join(directory(), 'not found')
+    mkdirSync(current)
+    let stdout = ''
+    const effects: string[] = []
+    const code = await new Promise<number>(resolve => {
+      const services: Record<string, unknown> = {
+        appExit: resolve,
+        sessions: {},
+        agents: { resume: () => { effects.push('resume'); throw new Error('unexpected resume') } },
+        agentDefaultModel: { currentSelection: () => ({ provider: 'ahv-router', model: 'AHV-Holding' }) },
+        sessionPersistence: {
+          open: async (_id: string, mode: string) => {
+            effects.push(mode)
+            return {
+              header: { cwd: root },
+              read: async () => ({ events: [{ type, data: { cwd: current } }] }),
+              close: async () => { effects.push('close') },
+            }
+          },
+        },
+      }
+      const ctx = { get: (name: string) => services[name], on: () => () => {} } as never
+      internals.stdout = { write: (chunk: string) => { stdout += chunk; return true } }
+      apply(ctx, Config({ prompt: 'hi', cwd: current, resumeSessionId: 'bot-session-1', output: 'jsonl', noColor: true, noBanner: true, systemSuffix: '' }))
+    })
+    expect(code).toBe(1)
+    expect(effects).toEqual(['read', 'close'])
+    const row = JSON.parse(stdout)
+    expect(row).toMatchObject({ type: 'error', code: 'internal_error', reason: 'bridge_workspace_unavailable', terminal: true })
+    expect(botSeesMissingSession(row.code, row.message)).toBe(false)
   })
 
   it('runs a resumed Session whose header directory exists', async () => {

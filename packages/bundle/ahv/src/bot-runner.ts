@@ -15,6 +15,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -28,6 +29,8 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-working-directory'
 
 /** Stable Cordis plugin name. */
 export const name = 'bot-runner'
@@ -70,7 +73,7 @@ type BotEvent =
   | { type: 'tool_status'; name: string; status: 'running' | 'ok' | 'error'; summary: string }
   | { type: 'assistant_final'; text: string }
   | { type: 'turn_end'; reason: 'completed' | 'stopped' | 'error'; usage: { input_tokens: number; output_tokens: number } }
-  | { type: 'error'; code: BotErrorCode; terminal: boolean; retry_after_sec: number; message: string; reason?: 'session_dir_missing' }
+  | { type: 'error'; code: BotErrorCode; terminal: boolean; retry_after_sec: number; message: string; reason?: 'session_dir_missing' | 'bridge_workspace_unavailable' }
 
 /** Machine-parseable error codes bot dispatchers rely on. */
 type BotErrorCode =
@@ -365,6 +368,37 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let disposeTerminals: (() => void) | undefined
 
   try {
+    const persistence = ctx.get('sessionPersistence')
+    if (resumed && persistence !== undefined) {
+      // The bridge's sandbox is rooted at the immutable header directory.
+      // Inspect a dead root before resume can open a writer or repair a turn.
+      const reader = await persistence.open(SessionId(targetId), 'read')
+      const root = reader.header.cwd
+      const rootMissing = root !== undefined && !isDirectory(root)
+      let events: readonly SessionEvent[] = []
+      try {
+        if (rootMissing) ({ events } = await reader.read())
+      } finally { await reader.close() }
+      if (rootMissing) {
+        const lastChange = events.findLast(event =>
+          event.type === 'workspace-root/change' || event.type === 'working-directory/change')
+        if (lastChange && isAbsolute(lastChange.data.cwd) && isDirectory(lastChange.data.cwd)) {
+          // Old callers classify a missing session by scanning the message.
+          // Keep the paths and session ID out of the diagnostic.
+          const message = 'Sandbox của cầu cần thư mục gốc. Workspace mới vẫn còn. Hãy khôi phục thư mục gốc hoặc dùng lõi AHV để nối lại phiên.'
+          if (config.output === 'jsonl') {
+            emit(io, { type: 'error', code: 'internal_error', reason: 'bridge_workspace_unavailable', terminal: true, retry_after_sec: 0, message })
+          } else {
+            io.stderr.write(`ahv-bot: ${message}\n`)
+          }
+          io.exit(1)
+          return
+        }
+        reportMissingSessionDirectory(io, targetId, root, config.output)
+        return
+      }
+    }
+
     // The selection routes every request of this Agent (installModelSelection
     // overrides the request config), so it must carry the chosen model; the
     // default's reasoning effort applies only when the default was chosen.

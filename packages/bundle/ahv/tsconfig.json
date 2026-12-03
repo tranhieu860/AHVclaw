@@ -16,6 +16,8 @@
     { "path": "../../llm/llm" },
     { "path": "../../core/session" },
     { "path": "../../core/system-prompt" },
+    { "path": "../../session/session-persistence" },
+    { "path": "../../session/working-directory" },
     { "path": "../../boot/cmdline" },
     { "path": "../../subagent/subagent" }
   ]
