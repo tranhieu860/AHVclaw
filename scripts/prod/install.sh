@@ -71,27 +71,46 @@ flock -x 8 || fail "Không lấy được khóa cài CLI tại $AHV_HOME/.instal
 
 CURRENT="$AHV_HOME/.current"
 PENDING="$AHV_HOME/.install-pending"
+package_lock_fd=""
 
 path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+resolve_package_paths() {
+  PACKAGE_HOME="$(readlink -m -- "$HOME/.ahv")" &&
+    PACKAGE_BIN="$(readlink -m -- "$HOME/.local/bin")"
+}
+
+# Take the tree lock first, then the package's lock if the public name is
+# shared. A directory alias or a hard-linked lock can already be locked on 8.
+lock_package_launcher() {
+  if [ "$AHV_HOME" = "$PACKAGE_HOME" ] || [ -n "$package_lock_fd" ]; then return 0; fi
+  mkdir -p -- "$PACKAGE_HOME" || return 1
+  if [ "$AHV_HOME/.install.lock" -ef "$PACKAGE_HOME/.install.lock" ]; then return 0; fi
+  exec {package_lock_fd}>>"$PACKAGE_HOME/.install.lock" || return 1
+  flock -x "$package_lock_fd"
+}
 
 # A package generation owns the public dispatcher even when it retains the
 # older src checkout and standalone selector for readers.
 check_standalone_source() {
-  local source
-  if path_exists "$AHV_HOME/.cli-publication"; then
-    fail "Updater gói đang có giao dịch tại $AHV_HOME. Hãy hoàn tất qua updater."
+  local home="${1:-$AHV_HOME}" source advice="Hãy nâng hoặc lùi bản qua updater."
+  if [ "$home" != "$AHV_HOME" ]; then
+    advice="Chọn AHV_BIN riêng cho bản standalone."
   fi
-  if path_exists "$AHV_HOME/.package-current"; then
-    fail "Bản đang chạy do updater gói quản lý tại $AHV_HOME/.package-current. Hãy nâng hoặc lùi bản qua updater."
+  if path_exists "$home/.cli-publication"; then
+    fail "Updater gói đang có giao dịch tại $home. Hãy hoàn tất qua updater."
   fi
-  if [ -L "$SRC" ]; then
-    source="$(readlink -m -- "$SRC")" || fail "Không xác định được cây source tại $SRC"
+  if path_exists "$home/.package-current"; then
+    fail "Bản đang chạy do updater gói quản lý tại $home/.package-current. $advice"
+  fi
+  if [ -L "$home/src" ]; then
+    source="$(readlink -m -- "$home/src")" || fail "Không xác định được cây source tại $home/src"
     case "$source/" in
-      "$AHV_HOME/versions/"*) fail "Source đang do updater gói quản lý tại $source. Hãy nâng hoặc lùi bản qua updater." ;;
+      "$home/versions/"*) fail "Source đang do updater gói quản lý tại $source. $advice" ;;
     esac
   fi
-  if grep -Fxq 'export AHV_CLI_TREE="$FORK"' "$WRAPPER_DIR/ahv" 2>/dev/null; then
-    fail "Wrapper đang do updater gói quản lý tại $WRAPPER_DIR/ahv. Hãy nâng hoặc lùi bản qua updater."
+  if grep -Fxq 'export AHV_CLI_TREE="$FORK"' "$home/bin/ahv" 2>/dev/null; then
+    fail "Wrapper đang do updater gói quản lý tại $home/bin/ahv. $advice"
   fi
 }
 check_standalone_source
@@ -109,6 +128,25 @@ restore_entry() {
   fi
 }
 
+restore_external_launcher() {
+  local stage="$1" dir="${1%/*}" launcher="${1%/*}/ahv"
+  resolve_package_paths || return 1
+  if [ "$dir" = "$PACKAGE_BIN" ] && [ "$AHV_HOME" != "$PACKAGE_HOME" ]; then
+    lock_package_launcher || return 1
+    # Another transaction may be able to restore this link. Let it finish
+    # before deciding whether the interrupted standalone install still owns it.
+    if path_exists "$PACKAGE_HOME/.cli-publication" || path_exists "$PACKAGE_HOME/.install-pending"; then
+      warn "Còn giao dịch tại $PACKAGE_HOME. Hãy hoàn tất trước khi thử lại."
+      return 1
+    fi
+    if path_exists "$PACKAGE_HOME/.package-current" ||
+      [ ! -L "$launcher" ] || [ "$(readlink -- "$launcher")" != "$WRAPPER_DIR/ahv" ]; then
+      return 0
+    fi
+  fi
+  restore_entry "$stage" link "$launcher"
+}
+
 recover_publish() {
   local journal release bin external="" activated=0
   journal="$(readlink -- "$PENDING")" || return 1
@@ -124,7 +162,7 @@ recover_publish() {
   fi
   if [ "$activated" = 0 ]; then
     if [ -n "$external" ]; then
-      restore_entry "$external" link "$(dirname "$external")/ahv" || return 1
+      restore_external_launcher "$external" || return 1
     fi
     restore_entry "$bin" bot "$WRAPPER_DIR/ahv-bot.mjs" || return 1
     restore_entry "$bin" wrapper "$WRAPPER_DIR/ahv" || return 1
@@ -139,6 +177,10 @@ recover_publish() {
 if path_exists "$PENDING"; then
   log "Phục hồi lượt cài dở tại $AHV_HOME..."
   recover_publish || fail "Không phục hồi được. Giữ bản sao tại $PENDING."
+  if [ -n "$package_lock_fd" ]; then
+    exec {package_lock_fd}>&-
+    package_lock_fd=""
+  fi
   check_standalone_source
 fi
 
@@ -652,6 +694,14 @@ prepare_entry "$WRAPPER_DIR/ahv-bot.mjs" "$bin_stage/bot" "$entry_bin/ahv-bot.mj
 if [ "$mode" = install ]; then
   mkdir -p "$AHV_BIN"
   AHV_BIN="$(cd "$AHV_BIN" && pwd -P)"
+  resolve_package_paths || fail "Không xác định được đường launcher mặc định tại $HOME/.local/bin"
+  if [ "$AHV_BIN" = "$PACKAGE_BIN" ] && [ "$AHV_HOME" != "$PACKAGE_HOME" ]; then
+    lock_package_launcher || fail "Không lấy được khóa launcher tại $PACKAGE_HOME/.install.lock"
+    check_standalone_source "$PACKAGE_HOME"
+    if path_exists "$PACKAGE_HOME/.install-pending"; then
+      fail "Còn lượt cài dở tại $PACKAGE_HOME. Hãy phục hồi trước hoặc chọn AHV_BIN riêng."
+    fi
+  fi
   if [ "$AHV_BIN" != "$(cd "$WRAPPER_DIR" && pwd -P)" ] &&
     { [ ! -L "$AHV_BIN/ahv" ] || [ "$(readlink "$AHV_BIN/ahv")" != "$WRAPPER_DIR/ahv" ]; }; then
     link_stage="$(mktemp -d "$AHV_BIN/.publish.XXXXXXXX")"
