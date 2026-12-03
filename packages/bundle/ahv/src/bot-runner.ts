@@ -15,7 +15,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { dirname, isAbsolute } from 'node:path'
+import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -401,7 +401,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
     }
 
     const location = resumed ? (await persistence?.stat(SessionId(targetId)))?.location : undefined
-    if (location?.kind === 'jsonl' && await hasSessionGenerationConflict(dirname(location.path))) {
+    if (location?.kind === 'jsonl' && await hasSessionGenerationConflict(location.path)) {
       const message = 'Phiên có hai thế hệ log sau khi lùi bản. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.'
       if (config.output === 'jsonl') {
         emit(io, { type: 'error', code: 'internal_error', terminal: true, retry_after_sec: 0, message })

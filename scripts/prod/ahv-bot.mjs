@@ -19,7 +19,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { renameSync, readFileSync, existsSync, statSync, readdirSync, writeFileSync, chmodSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { resolve as resolvePath, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { zstdDecompressSync } from 'node:zlib'
+import zlib from 'node:zlib'
 import { homedir } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -189,6 +189,31 @@ export function checkInstallBundleLink(fork) {
   return check
 }
 
+function checkNodeEngine(fork) {
+  const version = process.versions.node
+  const check = { name: 'node', value: `v${version}`, required: '>=22', execPath: process.execPath }
+  try {
+    const ranges = new Set(['apps/cli/package.json', 'package.json'].map(file => (
+      JSON.parse(readFileSync(join(fork, file), 'utf8')).engines?.node
+    )))
+    ranges.delete(undefined)
+    if (ranges.size > 0) {
+      check.required = [...ranges].join(' và ')
+      const { satisfies } = createRequire(join(fork, 'package.json'))('semver')
+      check.ok = [...ranges].every(range => typeof range === 'string' && range.trim()
+        && satisfies(version, range))
+    } else {
+      check.ok = Number(version.split('.')[0]) >= 22
+    }
+    if (!check.ok) check.note = `Bản cầu cần Node ${check.required}`
+  } catch {
+    check.ok = false
+    check.note = 'Không kiểm được yêu cầu Node của cây cài đặt'
+  }
+  check.severity = check.ok ? 'ok' : 'error'
+  return check
+}
+
 async function doctor() {
   // Severity contract cho bot: 'ok' | 'warn' | 'error'.
   // - error = blocking (node/fork/cli_bin/credential thiếu → ahv run không
@@ -197,13 +222,7 @@ async function doctor() {
   //   POST /v1/chat/completions vẫn work — router có thể gate /v1/models
   //   khác auth level. `ok` = true, bot vẫn cho run, log warning).
   // - ok = healthy.
-  const checks = []
-  const nodeVersion = process.versions.node
-  const nodeMajor = Number(nodeVersion.split('.')[0])
-  checks.push({
-    name: 'node', severity: nodeMajor >= 22 ? 'ok' : 'error',
-    ok: nodeMajor >= 22, value: `v${nodeVersion}`, required: '>=22',
-  })
+  const checks = [checkNodeEngine(FORK)]
 
   try {
     const pnpmVer = (await execCapture('pnpm', ['-v'])).stdout.trim()
@@ -324,12 +343,15 @@ function execCapture(cmd, args, opts = {}) {
 const ZSTD_MAGIC = Buffer.from([0x28, 0xB5, 0x2F, 0xFD])
 
 function decodeZstdMultiFrame(buf) {
+  if (typeof zlib.zstdDecompressSync !== 'function') {
+    throw new Error('Node.js không hỗ trợ giải nén zstd. Kiểm tra bằng ahv doctor.')
+  }
   const chunks = []
   let off = 0
   while (off < buf.length) {
     if (!buf.subarray(off, off + 4).equals(ZSTD_MAGIC)) break
     const remaining = buf.subarray(off)
-    chunks.push(zstdDecompressSync(remaining))
+    chunks.push(zlib.zstdDecompressSync(remaining))
     const nextMagic = remaining.indexOf(ZSTD_MAGIC, 4)
     if (nextMagic < 0) break
     off += nextMagic
