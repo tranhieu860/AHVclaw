@@ -35,6 +35,16 @@ export type SubagentCatalogEvent =
     | { readonly version: 2; readonly mode: 'external'; readonly label?: string }
   )
 
+type SuccessorCatalogFact = {
+  readonly version: 3
+  readonly childId: SessionId
+  readonly childCreatedAt: number
+  readonly name: string
+} & (
+  | { readonly mode: 'continuable'; readonly label: string }
+  | { readonly mode: 'external'; readonly label?: string }
+)
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
@@ -48,7 +58,7 @@ declare module '@deepseek-ai/dsh-session/types' {
 /** Host fold state for one parent catalog. */
 export interface SubagentCatalogState {
   readonly inheritedEventCount: SessionLogOffset
-  readonly head?: ChunkedList<z.output<typeof replayDataSchema>> | undefined
+  readonly head?: ChunkedList<SubagentCatalogEvent | SuccessorCatalogFact> | undefined
 }
 
 const sessionIdSchema = z.string() as unknown as z.ZodType<SessionId>
@@ -79,7 +89,7 @@ const replayDataSchema = z.union([
   eventDataSchema,
   continuableCatalogSchema.extend({ version: z.literal(3), name: successorNameSchema }),
   externalCatalogSchema.extend({ version: z.literal(3), name: successorNameSchema }),
-])
+]) as z.ZodType<SubagentCatalogEvent | SuccessorCatalogFact>
 const viewSchema = z.array(z.union([
   oneShotCatalogSchema.omit({ version: true, childId: true, childCreatedAt: true }).extend({
     id: sessionIdSchema,
@@ -125,7 +135,7 @@ function subagentCatalogEntries(state: SubagentCatalogState): SubagentCatalogEnt
   return entries
 }
 
-function omitSuccessorName(data: Extract<z.output<typeof replayDataSchema>, { version: 3 }>) {
+function omitSuccessorName(data: SuccessorCatalogFact) {
   const { name: _name, ...fact } = data
   return fact
 }
