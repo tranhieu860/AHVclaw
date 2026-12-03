@@ -47,7 +47,7 @@ describe.each(['none', 'zstd'] as const)('alpha.3 fork delivery history (%s)', c
     const path = await persist(child)
     const before = await readFile(path)
     const inherited = child.snapshotEvents()
-    const next: SessionEvent = { type: 'turn/start', seq: child.seq, time: Date.now(), data: { turn: 2 } }
+    const next: SessionEvent = { type: 'turn/start', seq: SessionSeq(child.seq), time: Date.now(), data: { turn: 2 } }
     const writer = await ctx.sessionPersistence.open(child.id, 'write')
     try {
       expect(writer.header.parentSession).toBeUndefined()
