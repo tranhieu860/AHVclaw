@@ -15,12 +15,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import { hasSessionGenerationConflict } from './session-generation.ts'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -369,6 +370,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
 
   try {
     const persistence = ctx.get('sessionPersistence')
+    let missingRoot: string | undefined
     if (resumed && persistence !== undefined) {
       // The bridge's sandbox is rooted at the immutable header directory.
       // Inspect a dead root before resume can open a writer or repair a turn.
@@ -394,9 +396,25 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
           io.exit(1)
           return
         }
-        reportMissingSessionDirectory(io, targetId, root, config.output)
-        return
+        missingRoot = root
       }
+    }
+
+    const location = resumed ? (await persistence?.stat(SessionId(targetId)))?.location : undefined
+    if (location?.kind === 'jsonl' && await hasSessionGenerationConflict(dirname(location.path))) {
+      const message = 'Phiên có hai thế hệ log sau khi lùi bản. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.'
+      if (config.output === 'jsonl') {
+        emit(io, { type: 'error', code: 'internal_error', terminal: true, retry_after_sec: 0, message })
+      } else {
+        io.stderr.write(`ahv-bot: ${message}\n`)
+      }
+      io.exit(1)
+      return
+    }
+
+    if (missingRoot !== undefined) {
+      reportMissingSessionDirectory(io, targetId, missingRoot, config.output)
+      return
     }
 
     // The selection routes every request of this Agent (installModelSelection

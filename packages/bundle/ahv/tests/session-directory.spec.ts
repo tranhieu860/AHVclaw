@@ -88,6 +88,7 @@ describe('bot-runner resume', () => {
         agents: { resume: () => { effects.push('resume'); throw new Error('unexpected resume') } },
         agentDefaultModel: { currentSelection: () => ({ provider: 'ahv-router', model: 'AHV-Holding' }) },
         sessionPersistence: {
+          stat: async () => undefined,
           open: async (_id: string, mode: string) => {
             effects.push(mode)
             return {

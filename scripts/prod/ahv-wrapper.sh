@@ -2,10 +2,16 @@
 # AHV CLI wrapper — installed by ahvclaw.com/install.sh
 set -e
 FORK="__AHV_SRC__"
+INSTALL_BIN=""
 BIN="apps/cli/src/bin.ts"
 PATCH="$FORK/packages/bundle/ahv/cordis.patch.yml"
 PATCH_WEB="$FORK/packages/bundle/ahv/cordis.patch.web.yml"
 DEFAULT_AGENTS_MD="$FORK/packages/bundle/ahv/AGENTS.md"
+
+if [ "${1:-}" = update ]; then
+  echo "ahv update: bản cầu dùng installer ngoài với ref và SHA đã xác minh. Xem scripts/prod/README.md." >&2
+  exit 1
+fi
 
 if [ -t 1 ] && [ -z "$NO_COLOR" ]; then
   C1=$'\033[38;5;123m'; C2=$'\033[38;5;147m'
@@ -139,7 +145,11 @@ web_auth_mode() {
   printf '%s\n' "$mode"
 }
 
-AHV_BOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/ahv-bot.mjs"
+if [ -n "$INSTALL_BIN" ]; then
+  AHV_BOT="$INSTALL_BIN/ahv-bot.mjs"
+else
+  AHV_BOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/ahv-bot.mjs"
+fi
 
 case "${1:-}" in
   auth|login|doctor|sessions|models|version|run)
@@ -156,76 +166,6 @@ case "${1:-}" in
   plugin)
     grant_shipped_plugins "$FORK" headless web
     exec node --import tsx/esm "$BIN" "$@"
-    ;;
-  update)
-    echo "${C1}[ahv update]${RESET} pulling latest từ $(git -C "$FORK" remote get-url origin)"
-    # fetch --tags để git describe hiển thị đúng AHV tag (v0.2.0-p1 etc)
-    # thay vì chỉ short SHA. Bot team pin theo tag.
-    # A shallow clone (how install.sh creates it) has no tags in reach, so
-    # `git describe` below would report a bare SHA as the version.
-    if [ "$(git -C "$FORK" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-      git -C "$FORK" fetch origin --tags --force --depth=500
-    else
-      git -C "$FORK" fetch origin --tags --force
-    fi
-    # `pnpm install` rewrites pnpm-lock.yaml on every install, so without this
-    # restore the very first update would find the tree dirty and refuse — for
-    # good.
-    git -C "$FORK" checkout -- pnpm-lock.yaml 2>/dev/null || true
-    if ! git -C "$FORK" diff --quiet || ! git -C "$FORK" diff --cached --quiet; then
-      echo "ahv update: source dirty tại $FORK, skip pull. Chạy 'git -C $FORK status' để xem." >&2
-      exit 1
-    fi
-    git -C "$FORK" pull --ff-only
-    # PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 bypass supply-chain policy cho fresh
-    # plugin releases (<24h). AHV pin exact version qua workspace exclude,
-    # rủi ro attack chain thấp; fresh plugin (dshmarket, @anweat/dsh-browser)
-    # thường patch security nên nên get sớm hơn.
-    # Non-zero is tolerated (optional build scripts), except a patch from
-    # patches/ that did not apply: that tree would run without the fix.
-    pnpm_log="$(mktemp)"
-    (cd "$FORK" && PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --prefer-offline 2>&1 | tee "$pnpm_log") || true
-    if grep -qE 'ERR_PNPM_(PATCH_FAILED|UNUSED_PATCH|INVALID_PATCH|PATCH_NOT_FOUND)' "$pnpm_log"; then
-      rm -f "$pnpm_log"
-      echo "ahv update: bản vá trong patches/ không áp được — dừng, không dựng cây thiếu vá." >&2
-      exit 1
-    fi
-    rm -f "$pnpm_log"
-    (cd "$FORK" && PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm run build)
-    [ -x "$FORK/scripts/install-ahv-skin.sh" ] && bash "$FORK/scripts/install-ahv-skin.sh" || true
-    # Bake version vào $FORK/AHV_VERSION (2 dòng: tag, short SHA) để
-    # wrapper --version không lệ thuộc git command runtime.
-    printf '%s\n%s\n' \
-      "$(git -C "$FORK" describe --tags --always --dirty)" \
-      "$(git -C "$FORK" rev-parse --short HEAD)" > "$FORK/AHV_VERSION"
-    # Refresh the wrapper and bot adapter too. They live beside the source but
-    # are copies, so without this an update pulls new harness code while the
-    # CLI surface stays frozen at whatever shipped the day it was installed —
-    # every fix we make to the adapter would never reach an existing install.
-    # Written via temp + mv: replacing the inode leaves this running script's
-    # own file descriptor intact, while truncating in place would corrupt it.
-    AHV_BIN_DIR="$(dirname "$AHV_BOT")"
-    if [ -f "$FORK/scripts/prod/ahv-wrapper.sh" ] && [ -f "$FORK/scripts/prod/ahv-bot.mjs" ]; then
-      TMP_WRAPPER="$AHV_BIN_DIR/.ahv.update.$$"
-      # Split so this line does not match its own pattern: the installers sed
-      # the whole file, which would otherwise rewrite the substitution code here
-      # into the concrete path and leave the next update unable to substitute.
-      TOKEN="__AHV""_SRC__"
-      sed -e "s|$TOKEN|$FORK|g" "$FORK/scripts/prod/ahv-wrapper.sh" > "$TMP_WRAPPER"
-      if grep -q "$TOKEN" "$TMP_WRAPPER"; then
-        rm -f "$TMP_WRAPPER"
-        echo "ahv update: wrapper còn placeholder, giữ nguyên bản cũ" >&2
-      else
-        chmod 755 "$TMP_WRAPPER"
-        mv -f "$TMP_WRAPPER" "$AHV_BIN_DIR/ahv"
-        TMP_BOT="$AHV_BIN_DIR/.ahv-bot.update.$$"
-        cp "$FORK/scripts/prod/ahv-bot.mjs" "$TMP_BOT"
-        chmod 755 "$TMP_BOT"
-        mv -f "$TMP_BOT" "$AHV_BOT"
-        echo "${C1}[ahv update]${RESET} wrapper + bot adapter refreshed"
-      fi
-    fi
-    echo "${C1}[ahv update]${RESET} done → $(sed -n 1p "$FORK/AHV_VERSION")"
     ;;
   --version|-v)
     # AHV CLI version = git tag/short SHA + dsh underlying. Bot pin theo
