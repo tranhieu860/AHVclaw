@@ -785,10 +785,22 @@ export function loadProfileDirectory(
 ): Profile {
   const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
   const bundles = manifest.dsh?.profile?.bundles ?? []
+  const ahvBundle = '@ahvclaw/dsh-bundle-ahv'
+  const ahvIndex = bundles.indexOf(ahvBundle)
+  const ahvWeb = ahvIndex >= 0 && bundles.includes('@deepseek-ai/dsh-web-app')
+  // When voice features are added to AHV Web, its overlay must see their cloud provider rows.
+  const optionalVoice: string[] = ahvWeb ? bundles.slice(ahvIndex + 1).filter(
+    name => name === '@deepseek-ai/dsh-experimental-voice-input-bundle' || name === '@deepseek-ai/dsh-read-aloud-bundle',
+  ) : []
+  const orderedBundles = optionalVoice.length === 0 ? bundles : [
+    ...bundles.slice(0, ahvIndex),
+    ...optionalVoice,
+    ...bundles.slice(ahvIndex).filter(name => !optionalVoice.includes(name)),
+  ]
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []
   const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
-  for (const packageName of bundles) {
+  for (const packageName of orderedBundles) {
     try {
       const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
       const bundleManifest = readProfileManifest(binName, packageDir)
@@ -800,7 +812,7 @@ export function loadProfileDirectory(
       // A bundle is not a plugin row, so row admission never reads its own dsh requirements.
       const issue = evaluatePluginCompatibility(bundleManifest, exemptions)
       if (issue !== undefined && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue))
-      const patchPaths = packageName === '@ahvclaw/dsh-bundle-ahv' && bundles.includes('@deepseek-ai/dsh-web-app')
+      const patchPaths = packageName === ahvBundle && ahvWeb
         ? [join(packageDir, 'cordis.patch.web.yml')]
         : bundlePatchPaths(packageDir, bundle)
       const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))

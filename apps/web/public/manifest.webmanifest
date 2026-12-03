@@ -1,6 +1,6 @@
 {
-  "name": "DeepSeek Harness",
-  "short_name": "DSH",
+  "name": "AHV Harness",
+  "short_name": "AHV",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
