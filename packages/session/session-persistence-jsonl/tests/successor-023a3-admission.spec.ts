@@ -20,6 +20,14 @@ const successorRows = [
     type: 'action-cards/decision', seq: 2, time: 3,
     data: { cardId: 'card-1', action: 'example', phase: 'dismissed' },
   },
+  {
+    type: 'subagent/catalog', seq: 3, time: 4,
+    data: { version: 3, childId: 'local', childCreatedAt: 4, mode: 'continuable', name: 'local', label: 'Local child' },
+  },
+  {
+    type: 'subagent/catalog', seq: 4, time: 5,
+    data: { version: 3, childId: 'external', childCreatedAt: 5, mode: 'external', name: 'external' },
+  },
 ]
 
 describe('dsh 0.2.3-alpha.3 successor admission', () => {
@@ -43,7 +51,7 @@ describe('dsh 0.2.3-alpha.3 successor admission', () => {
       try {
         expect((await writer.read()).events).toEqual(successorRows)
         await writer.append([{
-          type: 'turn/start', seq: SessionSeq(3), time: 4, data: { turn: 1 },
+          type: 'turn/start', seq: SessionSeq(successorRows.length), time: 6, data: { turn: 1 },
         }])
       } finally {
         await writer.close()

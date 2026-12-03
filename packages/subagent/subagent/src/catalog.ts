@@ -48,7 +48,7 @@ declare module '@deepseek-ai/dsh-session/types' {
 /** Host fold state for one parent catalog. */
 export interface SubagentCatalogState {
   readonly inheritedEventCount: SessionLogOffset
-  readonly head?: ChunkedList<SubagentCatalogEvent> | undefined
+  readonly head?: ChunkedList<z.output<typeof replayDataSchema>> | undefined
 }
 
 const sessionIdSchema = z.string() as unknown as z.ZodType<SessionId>
@@ -74,6 +74,12 @@ const eventDataSchema = z.union([
   continuableCatalogSchema,
   unknownCatalogSchema,
 ]) as z.ZodType<SubagentCatalogEvent>
+const successorNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/u).refine(name => name !== 'lead')
+const replayDataSchema = z.union([
+  eventDataSchema,
+  continuableCatalogSchema.extend({ version: z.literal(3), name: successorNameSchema }),
+  externalCatalogSchema.extend({ version: z.literal(3), name: successorNameSchema }),
+])
 const viewSchema = z.array(z.union([
   oneShotCatalogSchema.omit({ version: true, childId: true, childCreatedAt: true }).extend({
     id: sessionIdSchema,
@@ -94,7 +100,7 @@ const viewSchema = z.array(z.union([
 ])) as z.ZodType<SubagentCatalogEntry[]>
 const stateSchema: z.ZodType<SubagentCatalogState> = z.object({
   inheritedEventCount: z.number().int().nonnegative() as unknown as z.ZodType<SessionLogOffset>,
-  head: chunkedListSchema(eventDataSchema).optional(),
+  head: chunkedListSchema(replayDataSchema).optional(),
 }).strict()
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
@@ -111,10 +117,17 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 function subagentCatalogEntries(state: SubagentCatalogState): SubagentCatalogEntry[] {
   const entries: SubagentCatalogEntry[] = []
   for (const data of iterateChunkedList(state.head)) {
-    const { version: _version, childId, childCreatedAt, ...descriptor } = data
+    // Keep successor names in the checkpoint while serving the rc.3 view.
+    const { version: _version, childId, childCreatedAt, ...descriptor } =
+      data.version === 3 ? omitSuccessorName(data) : data
     entries.push({ id: childId, createdAt: childCreatedAt, ...descriptor })
   }
   return entries
+}
+
+function omitSuccessorName(data: Extract<z.output<typeof replayDataSchema>, { version: 3 }>) {
+  const { name: _name, ...fact } = data
+  return fact
 }
 
 /** Parent-owned direct-child catalog projection; invalid own facts reject restoration. */
@@ -124,7 +137,7 @@ export const subagentCatalogProjectionDefinition = {
   init: (_header: SessionHeader, inheritedEventCount: SessionLogOffset) => ({ inheritedEventCount }),
   apply: (state, event: SessionEvent) => {
     if (event.type !== 'subagent/catalog' || event.seq < state.inheritedEventCount) return state
-    return { ...state, head: appendChunkedList(state.head, eventDataSchema.parse(event.data)) }
+    return { ...state, head: appendChunkedList(state.head, replayDataSchema.parse(event.data)) }
   },
   stateVersion: 6,
   wire: { viewSchema, view: subagentCatalogEntries },

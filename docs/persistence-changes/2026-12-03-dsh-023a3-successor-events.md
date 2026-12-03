@@ -51,12 +51,12 @@ changes:
 <a id="compatibility"></a>
 ## Compatibility
 
-Existing V4 logs keep their original events and header semantics. On rollback the bridge retains newer rows and applies a Workspace-root change to the working directory. Side origin is preserved around the frozen V2 codec. An unbridged rc.3 still refuses these new required records.
+Existing V4 logs keep their original events and header semantics. On rollback the bridge retains newer rows and applies a Workspace-root change to the working directory. Side origin is preserved around the frozen V2 codec. The reader accepts native `subagent/catalog` version 3 for named local and external children. It preserves those names in the journal and projection checkpoints and serves the existing rc.3 catalog fields. An unbridged rc.3 still refuses these new required records.
 
 <a id="verification"></a>
 ## Verification
 
-The successor-023a3-admission Vitest file passed both cases for top-level and side conversations. It opens each log, appends after the new events, and checks that every existing byte is preserved.
+The successor-023a3-admission Vitest file covers top-level and side conversations. It opens each log with named catalog records, appends after the new events, and checks that every existing byte is preserved. The subagent catalog test checks a checkpoint round trip and its rc.3 view.
 
 <a id="dev-note"></a>
 ## Dev Note

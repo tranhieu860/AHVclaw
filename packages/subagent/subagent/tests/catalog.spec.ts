@@ -52,6 +52,27 @@ function fact(
 }
 
 describe('subagent catalog projection', () => {
+  it('projects named successor facts into the rc.3 catalog view', () => {
+    const events = [
+      {
+        type: 'subagent/catalog', seq: SessionSeq(0), time: 0,
+        data: { version: 3, childId: SessionId('next'), childCreatedAt: 5, mode: 'continuable', label: 'Next', name: 'next' },
+      },
+      {
+        type: 'subagent/catalog', seq: SessionSeq(1), time: 1,
+        data: { version: 3, childId: SessionId('remote'), childCreatedAt: 6, mode: 'external', name: 'remote' },
+      },
+    ] as unknown as SessionEvent[]
+
+    const state = fold(events)
+    const checkpoint = subagentCatalogProjectionDefinition.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+    expect(JSON.stringify(checkpoint)).toContain('"name":"next"')
+    expect(subagentCatalogProjectionDefinition.wire.view(checkpoint)).toEqual([
+      { id: 'next', createdAt: 5, mode: 'continuable', label: 'Next' },
+      { id: 'remote', createdAt: 6, mode: 'external' },
+    ])
+  })
+
   it('records an external child once with its label and creation time', async () => {
     const ctx = new Context()
     try {
