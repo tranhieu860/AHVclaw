@@ -17,8 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -365,24 +364,23 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let disposeTerminals: (() => void) | undefined
 
   try {
-    // The selection routes every request of this Agent (installModelSelection
-    // overrides the request config), so it must carry the chosen model; the
-    // default's reasoning effort applies only when the default was chosen.
     const sameAsDefault = chosen.provider === selection.provider && chosen.model === selection.model
-    const setup = (agentCtx: Context) => {
-      const selected: ModelSelectionRef = { current: sameAsDefault ? selection : chosen, assembled: undefined }
-      installModelSelection(agentCtx, selected)
+    const runSelection = sameAsDefault ? selection : chosen
+    const setup = (agentCtx: Context, agent: Agent) => {
+      // A restored Session carries its last route. Select this run's route before the first step.
+      if (resumed) agent.model.select(runSelection)
+      installModelSelection(agentCtx)
     }
     const { agent } = resumed
       ? await agents.resume({
         resumeSessionId: SessionId(targetId),
-        agentOptions: { provider: chosen.provider, model: chosen.model },
+        agentOptions: runSelection,
         setup,
       })
       : await agents.create({
         sessionId: SessionId(targetId),
         meta: { cwd: config.cwd },
-        agentOptions: { provider: chosen.provider, model: chosen.model },
+        agentOptions: runSelection,
         setup,
       })
 
@@ -429,7 +427,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       await agent.whenIdle()
       const idleSeq = agent.session.seq
       // Child settlement can wake the parent before the child wait observes it.
-      if (!await subagents?.waitForChildren(agent)
+      if (!await subagents?.waitForTreeWork(agent)
         && agent.status === 'idle' && agent.session.seq === idleSeq) break
     }
     await sessions.flush(agent.session)

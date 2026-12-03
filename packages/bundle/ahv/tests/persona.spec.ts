@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import yaml from 'js-yaml'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 
 /**
@@ -31,6 +32,7 @@ describe('AHV persona', () => {
   for (const file of ['cordis.patch.yml', 'cordis.patch.web.yml']) {
     it(`${file} renders with only the core prompt variables`, async () => {
       const ctx = new Context()
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt, { personaPrefix: personaOf(file) })
       for (const [name, value] of Object.entries(CORE_VARIABLES)) ctx.systemPrompt.variable(name, () => value)
       const prompt = renderPrompt(await ctx.systemPrompt.assemble({}))

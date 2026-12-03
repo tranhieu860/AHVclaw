@@ -14,6 +14,12 @@
 - id: bot-startup
   disabled: true
 
+- id: sandbox-policy
+  inject: []
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.cwd()
+
 - insert:
     - id: bot-list-models
       name: '@ahvclaw/dsh-bundle-ahv/bot-list-models'

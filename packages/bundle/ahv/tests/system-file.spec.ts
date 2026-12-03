@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { apply, Config, internals } from '../src/bot-runner.ts'
 
@@ -20,6 +21,7 @@ const SAMPLES = [
 /** A root context with the real prompt registry and the variables a session registers. */
 async function promptContext() {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: 'Model {{model}}.' })
   ctx.systemPrompt.variable('model', () => 'AHV-Holding')
   return ctx

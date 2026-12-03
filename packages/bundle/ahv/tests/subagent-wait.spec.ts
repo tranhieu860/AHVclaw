@@ -4,7 +4,7 @@ import { apply, Config, internals } from '../src/bot-runner.ts'
 /**
  * dsh 0.2.1 delegations return an activation at once; the child's answer
  * arrives later as a completion notice that starts another parent turn. The
- * runner must keep waiting while `subagents.waitForChildren` joins work, and a
+ * runner must keep waiting while `subagents.waitForTreeWork` joins work, and a
  * live `agent/error` without a later turn/end must fail the run.
  */
 
@@ -22,7 +22,7 @@ interface Harness {
 /** Mount the runner over fakes; `script` drives the parent and its children. */
 async function runBot(script: {
   followup: (h: Harness) => void
-  waitForChildren?: (h: Harness, call: number) => boolean
+  waitForTreeWork?: (h: Harness, call: number) => boolean
 }): Promise<{ code: number; stdout: string }> {
   const listeners = new Map<string, Listener[]>()
   const session = { header: { id: 'bot-session-1', cwd: '/tmp' }, seq: 0 }
@@ -57,9 +57,9 @@ async function runBot(script: {
       agents: { create: () => Promise.resolve({ agent }) },
       agentDefaultModel: { currentSelection: () => ({ provider: 'ahv-router', model: 'AHV-Holding' }) },
       sessions: { flush: () => Promise.resolve() },
-      subagents: script.waitForChildren === undefined
+      subagents: script.waitForTreeWork === undefined
         ? undefined
-        : { waitForChildren: () => Promise.resolve(script.waitForChildren!(harness, ++calls)) },
+        : { waitForTreeWork: () => Promise.resolve(script.waitForTreeWork!(harness, ++calls)) },
     }
     const ctx = {
       get: (name: string) => services[name],
@@ -85,7 +85,7 @@ describe('bot-runner with subagent activations', () => {
   it('waits for the child completion notice turn before exiting', async () => {
     const { code, stdout } = await runBot({
       followup: h => h.emitTurn('Đã giao việc cho subagent.'),
-      waitForChildren: (h, call) => {
+      waitForTreeWork: (h, call) => {
         if (call > 1) return false
         h.emitTurn('Kết quả từ subagent.')
         return true
@@ -96,7 +96,7 @@ describe('bot-runner with subagent activations', () => {
   })
 
   it('exits after one idle when no child runs', async () => {
-    const { code, stdout } = await runBot({ followup: h => h.emitTurn('PONG'), waitForChildren: () => false })
+    const { code, stdout } = await runBot({ followup: h => h.emitTurn('PONG'), waitForTreeWork: () => false })
     expect(code).toBe(0)
     expect(finals(stdout)).toEqual(['PONG'])
   })
