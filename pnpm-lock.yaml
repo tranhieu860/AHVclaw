@@ -11,7 +11,10 @@ overrides:
   undici@^8: 8.12.4
   '@deepseek-ai/cosmokit': link:vendor/cosmokit
   '@deepseek-ai/schemastery': link:vendor/schemastery
+  '@linxin666/dsh-web-ui-all>@linxin666/dsh-client-ui-skin-center': 0.4.22
   playwright: 1.62.1
+
+packageExtensionsChecksum: sha256-syp8wQExjj9uq17fXloj5yTfP9eV50bAZji7UZrQ/jY=
 
 patchedDependencies:
   '@botiverse/oar@0.67.0': 65de2ca1966421e30893d8d4fed6a3d88e4247e131e7575fe791246e594538d6
@@ -24987,6 +24990,15 @@ packages:
     peerDependencies:
       react: ^18.2.0
 
+  '@linxin666/dsh-client-ui-skin-center@0.4.22':
+    resolution: {integrity: sha512-WP6KYwcM6ELMmvVUXSNEzvACtzBeq0PxtOgcmXn7OEep9BSONQ4MxKJXsmGrVQkZ4YZ4UlqoUffm2RS8c58IKQ==}
+    peerDependencies:
+      '@deepseek-ai/dsh': '>=0.2.2-rc.2'
+      react: ^18.2.0
+    peerDependenciesMeta:
+      '@deepseek-ai/dsh':
+        optional: true
+
   '@linxin666/dsh-client-ui-task-board@0.2.9':
     resolution: {integrity: sha512-I5r1fysNPRiSSzvWKT5QX09qNXPLcGSLQ+uxr2WBCpzx8LZDH/FIBcprFQrLx7Ru8n23Eb0JEOF+cE7hoOZf0g==}
     peerDependencies:
@@ -33785,6 +33797,12 @@ snapshots:
       react: 18.3.1
       schemastery: 3.18.0
 
+  '@linxin666/dsh-client-ui-skin-center@0.4.22(react@18.3.1)':
+    dependencies:
+      '@deepseek-ai/schemastery': link:vendor/schemastery
+      lightningcss: 1.33.0
+      react: 18.3.1
+
   '@linxin666/dsh-client-ui-task-board@0.2.9(@deepseek-ai/dsh-agent@packages+core+agent)(@deepseek-ai/dsh-commands@packages+interaction+commands)(react@18.3.1)':
     dependencies:
       '@deepseek-ai/dsh-agent': link:packages/core/agent
@@ -33863,7 +33881,7 @@ snapshots:
       '@linxin666/dsh-client-ui-plugin-manager': 0.2.9(react@18.3.1)
       '@linxin666/dsh-client-ui-session-id': 0.2.9(@deepseek-ai/dsh-client-ui-primitives@packages+client+ui-primitives)(react@18.3.1)
       '@linxin666/dsh-client-ui-skill-explorer': 0.2.9(react@18.3.1)
-      '@linxin666/dsh-client-ui-skin-center': 0.2.9(react@18.3.1)
+      '@linxin666/dsh-client-ui-skin-center': 0.4.22(react@18.3.1)
       '@linxin666/dsh-client-ui-task-board': 0.2.9(@deepseek-ai/dsh-agent@packages+core+agent)(@deepseek-ai/dsh-commands@packages+interaction+commands)(react@18.3.1)
       '@linxin666/dsh-client-ui-web-ui-settings': 0.2.9(react@18.3.1)
       '@linxin666/dsh-desktop-launcher': 0.2.9(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -33878,6 +33896,7 @@ snapshots:
       dsh-better-sidebar: 0.14.0(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-agent@packages+core+agent)(@deepseek-ai/dsh-client-locale@packages+client+locale)(@deepseek-ai/dsh-client-runtime@0.1.0-rc.8(c8aa0807eb298cc01dcf81ec98a625e1))(@deepseek-ai/dsh-client-ui-conversation@packages+client+ui-conversation)(@deepseek-ai/dsh-client-ui-primitives@packages+client+ui-primitives)(@deepseek-ai/dsh-client-ui-settings@packages+client+ui-settings)(@deepseek-ai/dsh-client-ui-slots@packages+client+ui-slots)(@deepseek-ai/dsh-host-webserver@packages+host+webserver)(@deepseek-ai/dsh-invariants@0.1.0-rc.8(@deepseek-ai/cordis@vendor+cordis))(@deepseek-ai/dsh-llm@packages+llm+llm)(@deepseek-ai/dsh-session@packages+core+session)(@deepseek-ai/dsh-settings@packages+settings+settings)(@deepseek-ai/dsh-tools@packages+core+tools)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
     transitivePeerDependencies:
       - '@deepseek-ai/cordis'
+      - '@deepseek-ai/dsh'
       - '@deepseek-ai/dsh-agent'
       - '@deepseek-ai/dsh-client-locale'
       - '@deepseek-ai/dsh-client-runtime'

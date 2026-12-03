@@ -33,7 +33,9 @@ Upstream ghi mọi thay đổi cần sửa cấu hình/mã ở `docs/upgrade-gui
   Node và glibc của máy trước khi chọn kênh thử.
 - Web giữ thương hiệu AHV, cổng đăng nhập ngoài trên loopback và kiểm tra
   Host/Origin. Auth/gửi log về DeepSeek và hai đường giọng nói cloud mới đều tắt
-  trong profile AHV. Kho subscriptions và các pin plugin của v0.2.115 được giữ.
+  trong profile AHV. Giữ kho subscriptions và các pin plugin của v0.2.115,
+  riêng Skin Center lên 0.4.22 để dùng API settings hiện tại. Lệnh cài vẫn chọn
+  skin AHV mặc định qua catalog và giữ lựa chọn đã lưu của người dùng.
 - Trước khi phát hành, kiểm việc mở và nối phiên qua cả hai phiên bản, và
   xác nhận browser tool, skin, đăng nhập và gọi model trên đúng gói prebuilt.
 
@@ -116,7 +118,7 @@ Commit gộp chạy lefthook (lint, third-party notices, ghép bản dịch) —
 | `packages/client/**/locales.ts`, `apps/web/index.html`, `vite.config.ts`, `Rows.module.css` | thương hiệu AHV, tiêu đề, lời chào, thao tác hàng trên màn cảm ứng | lấy upstream, thay chữ |
 | `pnpm-workspace.yaml` | allowBuilds + miễn tuổi phát hành cho plugin AHV; override `playwright: 1.62.1` (dsh-browser dùng bản hoist, máy AHV có Chromium 1234) | upstream + khối AHV; `scripts/prod/tests/test-browser-playwright.sh` phải xanh |
 | `patches/dsh-plugin-subscriptions.patch` (+ khoá theo tên trong `patchedDependencies`) | kho `~/.dsh/plugins/subscriptions/auth.json` là kho gốc của máy: làm mới lỗi (kể cả lỗi vĩnh viễn: Codex `refresh_token_reused/expired/invalidated`, `invalid_refresh_token`, `invalid_grant`; Claude/Grok/Antigravity `invalid_grant`; Copilot 401/403) KHÔNG xoá phiên của bất kỳ nhà cung cấp nào, vẫn báo `INVALID_CREDENTIAL`; token chết không gửi lại trong tiến trình; kho có phiên khác (login-sync) thì chạy hook auth-changed để pool bỏ án nghỉ; mọi lần ghi kho giữ lại mục plugin bỏ qua khi đọc (tài khoản thiếu token, nhà cung cấp lạ, mục không đọc được; đăng nhập mới bên cạnh mục không đọc được thì gộp tài khoản của mục đó — những mục này không hiện ở giao diện, bỏ bằng `ahv login forget <provider> <khoá>`; ghi kho không có khoá giữa các tiến trình, như trước); chỉ đăng xuất do người dùng mới xoá | nâng pin plugin: vá không áp được thì `pnpm install` đỏ (`ERR_PNPM_PATCH_FAILED`; admin hoàn tác pin, `install.sh` dừng) → chuyển vá sang bản mới; `scripts/prod/tests/test-subscriptions-keep-session.mjs` phải xanh (release-cli + CI prebuilt chạy trên cây dựng) |
-| `scripts/install-ahv-skin.sh` | skin-center của profile web đúng bản trong cây cài (bản `@linxin666/dsh-web-ui-all` dùng), không bao giờ `latest` | skin-center 0.4 có skin mặc định riêng (ảnh cá voi, chữ Trung) và không nạp skin `ahv`; `scripts/prod/tests/test-ahv-skin-version.sh` |
+| `scripts/install-ahv-skin.sh` | skin-center của profile Web đúng bản trong cây cài từ `@linxin666/dsh-web-ui-all`. Ghi `skins/ahv` vào manifest cục bộ để skin có trong catalog. | Giữ web-ui-all 0.2.9 và dùng override skin-center 0.4.22. Bản 0.2.9 gọi `installSettingsSection` đã bỏ. Chọn mặc định trước khi gắn hàng plugin và kiểm bằng `scripts/prod/tests/test-ahv-skin-version.sh` cùng Chromium. |
 | `README.md`, `README.i18n.yaml`, `.gitlab-ci.yml` (xoá) | trang AHV | giữ phía fork |
 | `scripts/prod/**`, `scripts/install-ahv-skin.sh`, `.github/workflows/prebuilt.yml` | công cụ phát hành AHV | của AHV |
 | `packages/bundle/ahv/cordis.patch*.yml`, `retired-models.ts`, `scripts/prod/ahv-bot.mjs` | Gọi thẳng AHV AI với khoá của máy (#976), giữ route `ahv-router` và chuyển `ahv-qwen38` sang `AHV-Holding`. | kiểm cả model chọn mặc định, model chỉ rõ trên CLI và model phục hồi từ phiên Web. |

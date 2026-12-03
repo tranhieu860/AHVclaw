@@ -7,9 +7,9 @@
 #      at the version the install closure pins
 #   2. the skin assets live inside that package as skins/ahv/  (pnpm regenerates
 #      the store on install and drops them)
-#   3. the profile's patch layer loads the plugin — installing the package alone
+#   3. $DSH_HOME/skin-center-active.json defaults to "ahv"
+#   4. the profile's patch layer loads the plugin — installing the package alone
 #      does not register it, the loader only boots what a patch row inserts
-#   4. $DSH_HOME/skin-center-active.json selects "ahv"
 #
 # Run after every `pnpm install`; scripts/prod/install.sh calls it.
 
@@ -28,10 +28,8 @@ fi
 
 # 1. The plugin package, at exactly the version this install's own closure
 # carries (the one @linxin666/dsh-web-ui-all depends on, which the AHV skin is
-# tested against). Never "latest": skin-center 0.4 ships its own default skin,
-# does not load "ahv", and once dsh 0.2.1 satisfies its peer it paints that
-# skin over the AHV brand. A profile holding any other version — an earlier
-# run of this script installed "latest" — is moved back to the pinned one.
+# tested against). The workspace may override that version for the installed
+# core. A profile holding a different release is moved to the pinned version.
 WANT=$(node -e '
   const { createRequire } = require("module")
   try {
@@ -48,7 +46,9 @@ elif [ -d "$PROFILE" ]; then
   ' "$PROFILE/node_modules/$PKG" 2>/dev/null || true)
   if [ "$HAVE" != "$WANT" ]; then
     echo "[ahv-skin] cài $PKG@$WANT vào profile web${HAVE:+ (đang $HAVE)}..."
-    (cd "$PROFILE" && PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm add --save-exact "$PKG@$WANT") \
+    # The profile loads core peers from the installation. Do not fetch a
+    # second DeepSeek Harness into this profile to satisfy the npm peer.
+    (cd "$PROFILE" && PNPM_CONFIG_AUTO_INSTALL_PEERS=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm add --save-exact "$PKG@$WANT") \
       || echo "[ahv-skin] pnpm add fail — skin sẽ không nạp được"
   fi
 fi
@@ -77,7 +77,46 @@ if [ $installed -eq 0 ]; then
   exit 1
 fi
 
-# 3. The patch row. The profile's own layer is the documented place for user
+# Skin Center's browser catalog includes only the built-in skins listed by
+# the package manifest. Keep the AHV files in the built-in trust scope.
+python3 - "$WANT" "${targets[@]}" <<'PY'
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+version, *targets = sys.argv[1:]
+for manifest in {Path(target, "package.json").resolve() for target in targets}:
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    files = data.get("files")
+    if data.get("version") != version or not isinstance(files, list) or "skins/ahv" in files:
+        continue
+    files.append("skins/ahv")
+    pending = NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False)
+    tmp = Path(pending.name)
+    try:
+        with pending:
+            json.dump(data, pending, ensure_ascii=False, indent=2)
+            pending.write("\n")
+        tmp.chmod(stat.S_IMODE(manifest.stat().st_mode))
+        # Replacing the inode avoids editing a pnpm store hard link elsewhere.
+        os.replace(tmp, manifest)
+    finally:
+        tmp.unlink(missing_ok=True)
+PY
+
+# 3. Seed the selection before the patch becomes visible to a running Host.
+# Keep a deliberate choice from the user.
+ACTIVE="$DSH_HOME/skin-center-active.json"
+if [ ! -s "$ACTIVE" ] || ! grep -q '"active"[[:space:]]*:[[:space:]]*"' "$ACTIVE" 2>/dev/null; then
+  mkdir -p "$DSH_HOME"
+  printf '{\n  "active": "ahv"\n}\n' > "$ACTIVE"
+  echo "[ahv-skin] chọn skin ahv → $ACTIVE"
+fi
+
+# 4. The patch row. The profile's own layer is the documented place for user
 # inserts, and `[]` is the empty placeholder shipped with a fresh profile.
 PATCH="$PROFILE/cordis.patch.yml"
 if [ -d "$PROFILE" ]; then
@@ -100,13 +139,4 @@ kept.append("      name: '@linxin666/dsh-client-ui-skin-center'")
 path.write_text("\n".join(kept).lstrip("\n") + "\n", encoding="utf-8")
 print("[ahv-skin] patch row → " + str(path))
 PY
-fi
-
-# 4. The selection. Only when unset: a deliberate switch to another skin is the
-# user's call, and an update should not stomp it.
-ACTIVE="$DSH_HOME/skin-center-active.json"
-if [ ! -s "$ACTIVE" ] || ! grep -q '"active"[[:space:]]*:[[:space:]]*"' "$ACTIVE" 2>/dev/null; then
-  mkdir -p "$DSH_HOME"
-  printf '{\n  "active": "ahv"\n}\n' > "$ACTIVE"
-  echo "[ahv-skin] chọn skin ahv → $ACTIVE"
 fi

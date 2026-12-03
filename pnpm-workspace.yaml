@@ -24,6 +24,9 @@ overrides:
   'undici@^8': '8.12.4'
   '@deepseek-ai/cosmokit': 'link:vendor/cosmokit'
   '@deepseek-ai/schemastery': 'link:vendor/schemastery'
+  # AHV: 0.2.9 imports the removed installSettingsSection API. Keep the
+  # web-ui-all pin and select the compatible Skin Center inside its closure.
+  '@linxin666/dsh-web-ui-all>@linxin666/dsh-client-ui-skin-center': '0.4.22'
   # AHV: @anweat/dsh-browser loads the playwright pnpm hoists into
   # node_modules/.pnpm/node_modules, not its own dependency. With dsh 0.2 that
   # hoisted copy became 1.61 (Chromium 1228) while every AHV host holds Chromium
@@ -35,6 +38,13 @@ overrides:
 peerDependencyRules:
   allowedVersions:
     typescript: '>=5 <7'
+
+packageExtensions:
+  # AHV's plugin loader supplies this peer from the running installation.
+  '@linxin666/dsh-client-ui-skin-center@0.4.22':
+    peerDependenciesMeta:
+      '@deepseek-ai/dsh':
+        optional: true
 
 # pnpm 10+ blocks any dependency shipping an install/build script until it is
 # explicitly reviewed here (strictDepBuilds defaults to true: an unlisted script
