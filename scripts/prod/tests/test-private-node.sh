@@ -6,19 +6,28 @@ prod="${AHV_TEST_PROD:-$here/..}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/home" DSH_HOME="$scratch/dsh"
-unset AHV_HOME AHV_BIN AHV_BRANCH AHV_REPO_URL
+export AHV_HOME="$scratch/install"
+unset AHV_BIN AHV_BRANCH AHV_REPO_URL
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export REAL_NODE="$(command -v node)" CALLS="$scratch/calls"
 version="$("$REAL_NODE" -p 'process.versions.node')"
 runtime="$HOME/.ahv/node/v$version/bin"
 origin="$scratch/origin"
-src="$scratch/src"
-mkdir -p "$HOME" "$scratch/bin" "$origin/apps/cli/src" "$origin/scripts/prod"
+src="$AHV_HOME/src"
+wrapper="$AHV_HOME/bin/ahv"
+mkdir -p "$HOME" "$scratch/bin" "$AHV_HOME/bin" "$origin/apps/cli/src" "$origin/scripts/prod"
 git -C "$origin" init -q -b release
 printf '{"version":"0.2.3","engines":{"node":"=%s"}}\n' "$version" > "$origin/apps/cli/package.json"
 printf '{"packageManager":"pnpm@11.28.5"}\n' > "$origin/package.json"
-touch "$origin/apps/cli/src/bin.ts"
+printf 'console.log("fixture CLI")\n' > "$origin/apps/cli/src/bin.ts"
+printf 'AHV_VERSION\n/apps/cli/lib/\n' > "$origin/.gitignore"
+cp "$prod/"{ahv-wrapper.sh,install.sh} "$origin/scripts/prod/"
+cat > "$origin/scripts/prod/ahv-bot.mjs" <<'JS'
+import { spawnSync } from 'node:child_process'
+console.log(process.env.PATH)
+console.log(spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim())
+JS
 echo "{\"version\":\"$version\"}" > "$origin/scripts/prod/node-pin.json"
 git -C "$origin" add .
 git -C "$origin" commit -qm installed
@@ -26,28 +35,22 @@ git clone -q "$origin" "$src"
 before="$(git -C "$src" rev-parse HEAD)"
 
 printf 'ahv-test\n1234567\n' > "$src/AHV_VERSION"
-mkdir -p "$src/node_modules" "$src/scripts/prod"
-semver="$("$REAL_NODE" -p 'require("node:path").dirname(require("node:module").createRequire(require("node:fs").realpathSync(process.argv[1])).resolve("semver/package.json"))' "$(command -v npm)")"
-ln -s "$semver" "$src/node_modules/semver"
-sed "s|__AHV_SRC__|$src|g" "$prod/ahv-wrapper.sh" > "$scratch/bin/ahv"
-cat > "$scratch/bin/ahv-bot.mjs" <<'JS'
-import { spawnSync } from 'node:child_process'
-console.log(process.env.PATH)
-console.log(spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim())
-JS
+sed "s|__AHV_SRC__|$src|g" "$prod/ahv-wrapper.sh" > "$wrapper"
+cp "$origin/scripts/prod/ahv-bot.mjs" "$AHV_HOME/bin/"
 cat > "$scratch/bin/node" <<'SH'
 #!/usr/bin/env bash
 printf 'system %s\n' "$1" >> "$CALLS"
+[ "${SYSTEM_NODE_UNAVAILABLE:-0}" != 1 ] || exit 1
 exec "$REAL_NODE" "$@"
 SH
 chmod +x "$scratch/bin/node"
 export PATH="$scratch/bin:$PATH"
 
-bash "$scratch/bin/ahv" doctor > "$scratch/fallback" 2> "$scratch/fallback.err"
+bash "$wrapper" doctor > "$scratch/fallback" 2> "$scratch/fallback.err"
 test ! -s "$scratch/fallback.err" || { cat "$scratch/fallback.err"; exit 1; }
 grep -Fxq "$PATH" "$scratch/fallback"
 grep -Fx "$scratch/bin/node" "$scratch/fallback"
-grep -Fx "system $scratch/bin/ahv-bot.mjs" "$CALLS"
+grep -Fx "system $AHV_HOME/bin/ahv-bot.mjs" "$CALLS"
 echo 'PASS: falls back to PATH Node when the pin is absent from HOME'
 
 mkdir -p "$runtime"
@@ -58,15 +61,27 @@ exec "$REAL_NODE" "$@"
 SH
 chmod +x "$runtime/node"
 : > "$CALLS"
-bash "$scratch/bin/ahv" doctor > "$scratch/private"
-grep -Fx "private $scratch/bin/ahv-bot.mjs" "$CALLS"
+bash "$wrapper" doctor > "$scratch/private"
+grep -Fx "private $AHV_HOME/bin/ahv-bot.mjs" "$CALLS"
 cmp "$scratch/fallback" "$scratch/private"
 echo 'PASS: private Node starts the adapter and the child shell keeps PATH'
 
+# No Python, npm or working PATH Node. The runtime validates its own pin.
+mkdir "$scratch/minimal"
+for tool in bash sh cat git git-upload-pack mkdir mktemp sed tr awk grep chmod ln cp mv rm touch env flock readlink dirname install; do
+  ln -s "$(command -v "$tool")" "$scratch/minimal/$tool"
+done
+ln -s "$scratch/bin/node" "$scratch/minimal/node"
+: > "$CALLS"
+PATH="$scratch/minimal" SYSTEM_NODE_UNAVAILABLE=1 bash "$wrapper" doctor > "$scratch/no-python"
+grep -Fx "private $AHV_HOME/bin/ahv-bot.mjs" "$CALLS"
+grep -Fx "$scratch/minimal/node" "$scratch/no-python"
+echo 'PASS: wrapper selects the exact pin with no Python or working PATH Node'
+
 : > "$CALLS"
 printf '{"version":"0.2.3","engines":{"node":">=999"}}\n' > "$src/apps/cli/package.json"
-bash "$scratch/bin/ahv" doctor > "$scratch/incompatible"
-grep -Fx "private $scratch/bin/ahv-bot.mjs" "$CALLS"
+bash "$wrapper" doctor > "$scratch/incompatible"
+grep -Fx "private $AHV_HOME/bin/ahv-bot.mjs" "$CALLS"
 git -C "$src" checkout -- apps/cli/package.json
 echo 'PASS: wrapper selects the matching private Node independently of engines'
 
@@ -77,10 +92,10 @@ echo 0.0.0
 SH
 chmod +x "$runtime/node"
 : > "$CALLS"
-bash "$scratch/bin/ahv" doctor > "$scratch/wrong-version" 2> "$scratch/wrong-version.err"
+bash "$wrapper" doctor > "$scratch/wrong-version" 2> "$scratch/wrong-version.err"
 cmp "$scratch/fallback" "$scratch/wrong-version"
 test ! -s "$scratch/wrong-version.err"
-grep -Fx "system $scratch/bin/ahv-bot.mjs" "$CALLS"
+grep -Fx "system $AHV_HOME/bin/ahv-bot.mjs" "$CALLS"
 mv "$runtime/valid-node" "$runtime/node"
 echo 'PASS: a runnable Node reporting the wrong version falls back silently'
 
@@ -93,16 +108,26 @@ cat > "$scratch/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
 test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
 printf 'system pnpm %s\n' "$*" >> "$CALLS"
+if [ "$1" = --version ]; then echo 11.28.5; fi
+if [ "$1" = run ]; then
+  mkdir -p apps/cli/lib
+  cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+fi
 SH
 cat > "$scratch/bin/curl" <<'SH'
 #!/usr/bin/env bash
 echo 'unexpected curl' >> "$CALLS"
 exit 1
 SH
-chmod +x "$scratch/bin/"{pnpm,curl}
-export EXPECTED_NODE="$scratch/bin/node"
+cat > "$scratch/bin/corepack" <<'SH'
+#!/usr/bin/env bash
+exec pnpm "${@:2}"
+SH
+chmod +x "$scratch/bin/"{pnpm,curl,corepack}
+for tool in pnpm curl corepack; do ln -s "$scratch/bin/$tool" "$scratch/minimal/$tool"; done
+export EXPECTED_NODE="$scratch/minimal/node"
 : > "$CALLS"
-if bash "$scratch/bin/ahv" update > "$scratch/update.log" 2>&1; then
+if PATH="$scratch/minimal" bash "$wrapper" update > "$scratch/update.log" 2>&1; then
   echo 'FAIL: accepted missing target pin and unsupported PATH Node' >&2
   exit 1
 fi
@@ -117,7 +142,7 @@ git -C "$origin" commit -qam 'compatible PATH engine'
 # Remove the current pin's runtime as well. The PATH Node must suffice.
 mv "$runtime" "$scratch/private-bin"
 : > "$CALLS"
-if ! bash "$scratch/bin/ahv" update > "$scratch/update-path.log" 2>&1; then
+if ! PATH="$scratch/minimal" bash "$wrapper" update > "$scratch/update-path.log" 2>&1; then
   cat "$scratch/update-path.log"
   exit 1
 fi
@@ -127,26 +152,42 @@ grep -Fx 'system pnpm run build' "$CALLS"
 if grep -q '^unexpected curl' "$CALLS"; then cat "$CALLS"; exit 1; fi
 test ! -e "$runtime"
 mv "$scratch/private-bin" "$runtime"
-echo 'PASS: update with a pin can fast-forward and build using only PATH Node'
+echo 'PASS: update with a pin can build using PATH Node without npm or Python'
 
 # Now point the target at the real fixture runtime and prove Corepack
 # sees its bin directory while the calling shell still sees system Node.
 printf '{"version":"%s"}\n' "$version" > "$origin/scripts/prod/node-pin.json"
 printf '{"engines":{"node":">=999"}}\n' > "$origin/apps/cli/package.json"
-git -C "$origin" commit -qam 'use the installed runtime'
+cat > "$origin/scripts/install-ahv-skin.sh" <<'SH'
+#!/usr/bin/env bash
+test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
+node -v >> "$CALLS"
+echo 'skin used private Node' >> "$CALLS"
+SH
+chmod +x "$origin/scripts/install-ahv-skin.sh"
+git -C "$origin" add .
+git -C "$origin" commit -qm 'use the installed runtime'
 cat > "$runtime/corepack" <<'SH'
 #!/usr/bin/env bash
 test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
 printf 'private corepack %s\n' "$*" >> "$CALLS"
+if [ "$2" = --version ]; then echo 11.28.5; fi
+if [ "$2" = run ]; then
+  mkdir -p apps/cli/lib
+  cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+fi
 SH
 chmod +x "$runtime/corepack"
 : > "$CALLS"
-EXPECTED_NODE="$runtime/node" bash "$scratch/bin/ahv" update
+PATH="$scratch/minimal" SYSTEM_NODE_UNAVAILABLE=1 EXPECTED_NODE="$runtime/node" bash "$wrapper" update
 test "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
 grep -Fx 'private corepack pnpm install --prefer-offline' "$CALLS"
 grep -Fx 'private corepack pnpm run build' "$CALLS"
 test "$(command -v node)" = "$scratch/bin/node"
-echo 'PASS: target private Node suffices for update and scopes PATH to pnpm'
+echo 'PASS: target private Node suffices for update without Python'
+grep -Fx 'skin used private Node' "$CALLS"
+grep -Fx "v$version" "$CALLS"
+echo 'PASS: skin child uses the private Node and the calling shell retains its PATH'
 
 case "$(uname -m)" in
   x86_64) arch=linux-x64 ;;

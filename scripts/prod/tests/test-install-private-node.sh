@@ -10,6 +10,8 @@ export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export AHV_HOME="$scratch/install" AHV_BIN="$scratch/link" AHV_BRANCH=release
 export REAL_NODE="$(command -v node)" REAL_FLOCK="$(command -v flock)" CALLS="$scratch/calls"
+export REAL_TAR="$(command -v tar)" REAL_MV="$(command -v mv)" REAL_RM="$(command -v rm)"
+export LOCK_CHECK="$scratch/lock-check"
 version="$("$REAL_NODE" -p 'process.versions.node')"
 node_root="$HOME/.ahv/node"
 runtime="$node_root/v$version/bin"
@@ -35,9 +37,15 @@ exec "$REAL_NODE" "$@"
 NODE
 cat > "$archive_tree/bin/corepack" <<'COREPACK'
 #!/usr/bin/env bash
+if [ "$1" = enable ]; then
+  "$LOCK_CHECK" shim || exit 1
+  ln -s corepack "$3/pnpm"
+  exit
+fi
 test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
 case "$EXPECTED_NODE" in
-  "$HOME/.ahv/node/"*) "$REAL_FLOCK" -xn "$HOME/.ahv/node/.lock" true || exit 1 ;;
+  "$HOME/.ahv/node/"*)
+    if [ "${CONCURRENT_INSTALL:-0}" != 1 ]; then "$REAL_FLOCK" -xn "$HOME/.ahv/node/.lock" true || exit 1; fi ;;
 esac
 printf 'corepack %s\n' "$*" >> "$CALLS"
 if [ "$*" = 'pnpm --version' ]; then echo 11.28.5; fi
@@ -51,17 +59,55 @@ sha="$(sha256sum "$NODE_ARCHIVE" | cut -d' ' -f1)"
 cat > "$scratch/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -eu
+"$LOCK_CHECK" download
 printf 'curl first argument %s\n' "$1" >> "$CALLS"
+max_time=0 retry_time=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o|--output) dest="$2"; shift ;;
+    --max-time) max_time="$2"; shift ;;
+    --retry-max-time) retry_time="$2"; shift ;;
+    --) break ;;
+    --location*|-[!-]*L*|-L*)
+      printf 'unexpected curl redirect option %s\n' "$1" >&2
+      exit 2 ;;
     https://*) url="$1" ;;
   esac
   shift
 done
 printf 'download %s\n' "$url" >> "$CALLS"
+(( max_time > 0 && retry_time > 0 && max_time + retry_time <= 120 ))
+if [ "${CURL_TIMEOUT:-0}" = 1 ]; then exit 28; fi
 cp "$NODE_ARCHIVE" "$dest"
 CURL
+cat > "$LOCK_CHECK" <<'SH'
+#!/usr/bin/env bash
+set -eu
+lock="$HOME/.ahv/node/.lock"
+test "/proc/$$/fd/9" -ef "$lock"
+status=0
+"$REAL_FLOCK" -xn "$lock" true || status=$?
+if [ "$status" != 1 ]; then
+  printf 'expected shared Node lock to be busy during %s (flock exit %s)\n' "$1" "$status" >&2
+  exit 1
+fi
+printf 'locked %s\n' "$1" >> "$CALLS"
+SH
+cat > "$scratch/bin/tar" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = -xJf ]; then "$LOCK_CHECK" extract || exit 1; fi
+exec "$REAL_TAR" "$@"
+SH
+cat > "$scratch/bin/mv" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in "$HOME/.ahv/node/"*) "$LOCK_CHECK" publish || exit 1 ;; esac
+exec "$REAL_MV" "$@"
+SH
+cat > "$scratch/bin/rm" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in "$HOME/.ahv/node/.node."*) "$LOCK_CHECK" cleanup || exit 1 ;; esac
+exec "$REAL_RM" "$@"
+SH
 cat > "$scratch/bin/node" <<'NODE'
 #!/usr/bin/env bash
 if [ "${COMPATIBLE_PATH_NODE:-0}" = 1 ]; then exec "$REAL_NODE" "$@"; fi
@@ -69,14 +115,11 @@ exit 1
 NODE
 cat > "$scratch/bin/flock" <<'FLOCK'
 #!/usr/bin/env bash
-echo 'waiting on flock' >> "$CALLS"
+if [ "$*" = '-x 9' ]; then echo 'waiting on flock' >> "$CALLS"; fi
 exec "$REAL_FLOCK" "$@"
 FLOCK
 cp "$archive_tree/bin/corepack" "$scratch/bin/corepack"
-chmod +x "$scratch/bin/"{node,curl,corepack,flock}
-# Corepack is explicit in the fixture, and a PATH pnpm keeps shim creation out
-# of the fixture. The real manylinux install exercises shim creation.
-ln -s /bin/false "$scratch/bin/pnpm"
+chmod +x "$LOCK_CHECK" "$scratch/bin/"{node,curl,corepack,flock,tar,mv,rm}
 export AHV_REPO_URL="file://$origin"
 export PATH="$scratch/bin:$PATH"
 
@@ -96,7 +139,7 @@ run_install() {
 }
 
 expect_build() {
-  grep -Fx 'corepack pnpm run build' "$CALLS" || { cat "$scratch/install.log"; return 1; }
+  grep -Fx "${1:-corepack pnpm run build}" "$CALLS" || { cat "$scratch/install.log"; return 1; }
   grep -F 'build fail' "$scratch/install.log"
 }
 
@@ -121,15 +164,46 @@ fi
 set_checksum "$sha"
 if [ "$case_name" = all ] || [ "$case_name" = compatible ]; then
   : > "$CALLS"
-  COMPATIBLE_PATH_NODE=1 EXPECTED_NODE="$scratch/bin/node" run_install
+  mkdir "$scratch/no-npm"
+  for tool in bash cat git git-upload-pack python3 uname mkdir mktemp sed tr awk grep chmod ln find; do
+    ln -s "$(command -v "$tool")" "$scratch/no-npm/$tool"
+  done
+  for tool in node curl flock tar mv rm; do
+    ln -s "$scratch/bin/$tool" "$scratch/no-npm/$tool"
+  done
+  cat > "$scratch/no-npm/pnpm" <<'SH'
+#!/usr/bin/env bash
+test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
+printf 'pnpm %s\n' "$*" >> "$CALLS"
+if [ "$1" = --version ]; then echo 11.28.5; fi
+if [ "$1" = run ]; then exit 42; fi
+SH
+  chmod +x "$scratch/no-npm/pnpm"
+  PATH="$scratch/no-npm" COMPATIBLE_PATH_NODE=1 EXPECTED_NODE="$scratch/no-npm/node" run_install
   if grep -q '^download ' "$CALLS"; then
     cat "$CALLS"
     echo 'FAIL: installer downloaded with compatible PATH Node'
     exit 1
   fi
-  expect_build
+  expect_build 'pnpm run build'
   test ! -e "$runtime"
-  echo 'PASS: installer with a pin builds on compatible PATH Node without downloading'
+  echo 'PASS: clean checkout with compatible PATH Node and no npm builds without downloading'
+fi
+
+if [ "$case_name" = all ] || [ "$case_name" = timeout ]; then
+  : > "$CALLS"
+  CURL_TIMEOUT=1 EXPECTED_NODE="$runtime/node" run_install
+  grep -F 'Tải Node riêng v' "$scratch/install.log" | grep -F 'thất bại'
+  grep -Fx 'locked download' "$CALLS"
+  grep -Fx 'locked cleanup' "$CALLS"
+  "$REAL_FLOCK" -xn "$node_root/.lock" true
+  expect_no_stage
+  test ! -e "$runtime"
+  : > "$CALLS"
+  EXPECTED_NODE="$runtime/node" run_install
+  expect_build
+  "$REAL_MV" "$node_root/v$version" "$scratch/timeout-runtime"
+  echo 'PASS: curl timeout releases the shared lock, removes the stage, and allows retry'
 fi
 
 if [ "$case_name" = all ] || [ "$case_name" = no-flock ]; then
@@ -185,9 +259,33 @@ if [ "$case_name" = all ] || [ "$case_name" = lock ]; then
   if wait "$contender"; then exit 1; fi
   expect_build
   test -x "$runtime/node"
+  for step in download extract shim publish cleanup; do
+    grep -Fx "locked $step" "$CALLS"
+  done
   expect_no_stage
-  mv "$node_root/v$version" "$scratch/lock-runtime"
+  "$REAL_MV" "$node_root/v$version" "$scratch/lock-runtime"
   echo 'PASS: installer waits on the shared .lock before staging and download, and releases it before pnpm'
+fi
+
+if [ "$case_name" = all ] || [ "$case_name" = concurrent ]; then
+  : > "$CALLS"
+  runners=()
+  for name in one two; do
+    AHV_HOME="$scratch/$name" AHV_BIN="$scratch/$name/link" EXPECTED_NODE="$runtime/node" CONCURRENT_INSTALL=1 \
+      timeout 30 bash "$installer" > "$scratch/concurrent-$name.log" 2>&1 &
+    runners+=("$!")
+  done
+  for pid in "${runners[@]}"; do if wait "$pid"; then exit 1; fi; done
+  for name in one two; do
+    grep -F 'build fail' "$scratch/concurrent-$name.log"
+    test -z "$(find "$scratch/$name/.releases" -mindepth 1 -maxdepth 1 -print -quit)"
+  done
+  test "$(grep -c '^download ' "$CALLS")" = 1
+  test "$(grep -c '^locked publish$' "$CALLS")" = 1
+  test -x "$runtime/node"
+  expect_no_stage
+  "$REAL_MV" "$node_root/v$version" "$scratch/concurrent-runtime"
+  echo 'PASS: simultaneous installers with separate CLI roots provision one runtime per shared HOME'
 fi
 
 if [ "$case_name" = all ] || [ "$case_name" = source ] || [ "$case_name" = retention ]; then

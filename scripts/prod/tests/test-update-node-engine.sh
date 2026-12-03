@@ -3,18 +3,21 @@
 # double marks the install/build boundary without building a fake workspace.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
 wrapper="${AHV_UPDATE_WRAPPER:-$here/../ahv-wrapper.sh}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/home" DSH_HOME="$scratch/dsh"
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-mkdir -p "$HOME" "$scratch/bin" "$scratch/origin/apps/cli/src"
+mkdir -p "$HOME" "$scratch/bin" "$scratch/origin/apps/cli/src" "$scratch/origin/scripts/prod"
 git -C "$scratch/origin" init -q -b release
-printf '{"engines":{"node":">=22"}}\n' > "$scratch/origin/package.json"
+printf '{"engines":{"node":">=22"},"packageManager":"pnpm@11.28.5"}\n' > "$scratch/origin/package.json"
 printf '{}\n' > "$scratch/origin/apps/cli/package.json"
-touch "$scratch/origin/apps/cli/src/bin.ts"
+printf 'console.log("fixture CLI")\n' > "$scratch/origin/apps/cli/src/bin.ts"
+printf 'console.log("fixture adapter")\n' > "$scratch/origin/scripts/prod/ahv-bot.mjs"
+cp "$here/../install.sh" "$scratch/origin/scripts/prod/"
+cp "$wrapper" "$scratch/origin/scripts/prod/ahv-wrapper.sh"
+printf '/lib/\n/apps/cli/lib/\n' > "$scratch/origin/.gitignore"
 git -C "$scratch/origin" add .
 git -C "$scratch/origin" commit -qm installed
 git clone -q "$scratch/origin" "$scratch/src"
@@ -23,16 +26,25 @@ before="$(git -C "$scratch/src" rev-parse HEAD)"
 # Use the running Node for both cases and vary the target range. A separate
 # release smoke uses Node 22.23.3 against the real alpha.3 manifest.
 node_version="$(node -p 'process.versions.node')"
-mkdir -p "$scratch/src/lib" "$scratch/src/node_modules"
-semver="$(cd "$root" && node -p "require('node:path').dirname(require.resolve('semver/package.json'))")"
-ln -s "$semver" "$scratch/src/node_modules/semver"
+mkdir -p "$scratch/src/lib"
 printf 'installed artifacts\n' > "$scratch/src/lib/sentinel"
 sed "s|__AHV_SRC__|$scratch/src|g" "$wrapper" > "$scratch/bin/ahv"
 cat > "$scratch/bin/pnpm" <<'PNPM'
 #!/usr/bin/env bash
-printf '%s\n' "$1" >> "$PNPM_CALLS"
+case "$1" in
+  --version) echo 11.28.5 ;;
+  *) printf '%s\n' "$1" >> "$PNPM_CALLS" ;;
+esac
+if [ "$1" = run ]; then
+  mkdir -p apps/cli/lib
+  cp apps/cli/src/bin.ts apps/cli/lib/bin.js
+fi
 PNPM
-chmod +x "$scratch/bin/pnpm"
+cat > "$scratch/bin/corepack" <<'SH'
+#!/usr/bin/env bash
+exec pnpm "${@:2}"
+SH
+chmod +x "$scratch/bin/"{pnpm,corepack}
 export PATH="$scratch/bin:$PATH" PNPM_CALLS="$scratch/pnpm-calls"
 
 set_engine() {

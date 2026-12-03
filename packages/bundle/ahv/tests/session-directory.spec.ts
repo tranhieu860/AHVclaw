@@ -1,12 +1,19 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import SessionStore, { type Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { afterEach, describe, expect, it } from 'vitest'
 import { apply, Config, internals } from '../src/bot-runner.ts'
 
 const dirs: string[] = []
 function directory(): string {
-  const path = mkdtempSync(join(tmpdir(), 'ahv-session-dir-'))
+  const path = realpathSync(mkdtempSync(join(tmpdir(), 'ahv-session-dir-')))
   dirs.push(path)
   return path
 }
@@ -24,12 +31,14 @@ function botSeesMissingSession(code: string, message: string): boolean {
 
 describe('bot-runner resume', () => {
   /** Run one invocation over a Session rooted at `root`; return its exit code, rows, and whether a prompt was sent. */
-  async function run(root: string | undefined, resume: boolean, projected = root, startup = directory()) {
-    const turnSession = session(root)
+  async function run(root: string | undefined, resume: boolean, projected = root, startup = directory(),
+    stored?: { ctx: Context; session: Session }) {
+    const turnSession = stored?.session ?? session(root)
     const effects: string[] = []
     let prompted = false
     let stdout = ''
     const turnAgent = {
+      ctx: stored?.ctx,
       session: turnSession,
       status: 'idle',
       model: { select: () => { effects.push('select') } },
@@ -42,14 +51,14 @@ describe('bot-runner resume', () => {
       code = await new Promise<number>((resolve) => {
         const scope = { on: () => () => {} }
         const workingDirectory = {
-          get: () => projected ?? startup,
-          resolve: async () => {
+          get: (session: Session) => stored?.ctx.workingDirectory.get(session) ?? projected ?? startup,
+          resolve: async (session: Session) => {
             effects.push('preflight')
-            return cwd()
+            return stored === undefined ? cwd() : stored.ctx.workingDirectory.resolve(session)
           },
           ensure: async () => {
             effects.push('ensure')
-            return cwd()
+            return stored === undefined ? cwd() : stored.ctx.workingDirectory.ensure(turnAgent as never)
           },
         }
         const cwd = () => {
@@ -72,11 +81,15 @@ describe('bot-runner resume', () => {
           sessionPersistence: {
             open: async (_id: string, access: string) => {
               effects.push(access)
+              if (stored !== undefined) return stored.ctx.sessionPersistence.open(stored.session.id, 'read')
               return { header: turnSession.header, read: async () => ({ events: [] }), close: async () => {} }
             },
           },
           agentDefaultModel: { currentSelection: () => ({ provider: 'ahv-router', model: 'AHV-Holding' }) },
-          sessions: { prepare: () => turnSession, flush: () => Promise.resolve() },
+          sessions: {
+            prepare: stored?.ctx.sessions.prepare.bind(stored.ctx.sessions) ?? (() => turnSession),
+            flush: () => Promise.resolve(),
+          },
         }
         const ctx = { get: (name: string) => services[name], on: () => () => {} } as never
         internals.stdout = { write: (chunk: string) => { stdout += chunk; return true } }
@@ -131,5 +144,46 @@ describe('bot-runner resume', () => {
   it('does not check a fresh Session', async () => {
     const { prompted } = await run(join(directory(), 'gone'), false)
     expect(prompted).toBe(true)
+  })
+
+  it.each([true, false])('reads the persisted workspace change when the original vanished (workspace exists = %s)', async (exists) => {
+    const original = join(directory(), 'vanished-original')
+    const active = exists ? directory() : join(directory(), 'vanished-workspace')
+    const root = directory()
+    const ctx = new Context()
+    try {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(JsonlPersistence, { root, compression: 'none' })
+      await ctx.plugin(LocalFileSystem, { cwd: root })
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SystemPrompt)
+      await ctx.plugin(WorkingDirectory, {})
+      const session = ctx.sessions.prepare(SessionId('bot-session-1'), {
+        meta: { cwd: original },
+        seed: [
+          { type: 'workspace-root/change', seq: SessionSeq(0), time: 1, data: { cwd: active } },
+          { type: 'turn/start', seq: SessionSeq(1), time: 2, data: { turn: 1 } },
+        ],
+      })
+      const writer = await ctx.sessionPersistence.create(session.header)
+      try { await writer.append(session.snapshotEvents()) } finally { await writer.close() }
+      const file = readdirSync(root, { recursive: true, encoding: 'utf8' }).find(name => name.endsWith('.jsonl'))
+      expect(file).toBeDefined()
+      const path = join(root, file!)
+      const before = readFileSync(path)
+
+      const { rows, code, effects, prompted } = await run(original, true, undefined, root, { ctx, session })
+      if (exists) {
+        expect(rows[0], JSON.stringify(rows)).toMatchObject({ type: 'session_meta', cwd: active })
+        expect(effects).toEqual(['read', 'preflight', 'resume', 'ensure', 'select'])
+        expect(prompted).toBe(true)
+      } else {
+        expect(rows).toEqual([expect.objectContaining({ type: 'error', reason: 'session_dir_missing', message: expect.stringContaining(active) })])
+        expect(code).toBe(1)
+        expect(effects).toEqual(['read', 'preflight'])
+        expect(prompted).toBe(false)
+        expect(readFileSync(path)).toEqual(before)
+      }
+    } finally { await ctx.fiber.dispose() }
   })
 })
