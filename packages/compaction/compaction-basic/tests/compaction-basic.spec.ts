@@ -1441,6 +1441,24 @@ async function summarizerHarness(
 }
 
 describe('default one-shot summarizer', () => {
+  it('uses the routed context budget for an implicit summary cap', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
+    vi.spyOn(adapter, 'resolveModel').mockResolvedValue({
+      provider: MODEL,
+      id: MODEL,
+      name: MODEL,
+      context: { contextWindow: 128_000 },
+      defaultMaxTokens: 64_000,
+    })
+    const session = conversation(1)
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL, maxTokens: 96_000 } },
+      reason: 'resume',
+    })
+    await compact.runSummarize(promptInput('transcript'), agent(session, MODEL), SIGNAL)
+    expect(adapter.lastOptions?.maxTokens).toBe(16_000)
+  })
+
   it.each([undefined, '', 'SYSTEM HEAD\n精确前缀\n'])('preserves the routed prefix through region summarization with system %j', async (system) => {
     const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
     const session = conversation(3, undefined, system)

@@ -185,14 +185,8 @@ export function resolveCompactSpec(
       + "the adapter model's contextWindow above the effective request maxTokens",
     )
   }
-  const retainTokens = policy.retainTokens === undefined
-    ? Math.floor(messageBudgetTokens * policy.retainRatio)
-    : policy.retainTokens
-  const headroomTokens = policy.headroomTokens ?? Math.min(
-    MAX_DEFAULT_HEADROOM_TOKENS,
-    Math.floor(messageBudgetTokens / 2),
-    Math.max(0, messageBudgetTokens - retainTokens - 1),
-  )
+  const retainTokens = resolveRetainTokens(policy, messageBudgetTokens)
+  const headroomTokens = policy.headroomTokens ?? defaultHeadroomTokens(messageBudgetTokens, retainTokens)
   const pressureBudgetTokens = messageBudgetTokens - headroomTokens
   if (pressureBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
@@ -226,6 +220,25 @@ export function resolveCompactSpec(
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
   })
+}
+
+function resolveRetainTokens(policy: ResolvedRetention, messageBudgetTokens: number): number {
+  return policy.retainTokens ?? Math.floor(messageBudgetTokens * policy.retainRatio)
+}
+
+function defaultHeadroomTokens(messageBudgetTokens: number, retainTokens: number): number {
+  return Math.min(
+    MAX_DEFAULT_HEADROOM_TOKENS,
+    Math.floor(messageBudgetTokens / 2),
+    Math.max(0, messageBudgetTokens - retainTokens - 1),
+  )
+}
+
+/** Cap an implicit summary using its route's message budget, when the adapter declares one. */
+export function resolveDefaultSummaryMaxTokens(policy: ResolvedRetention, messageBudgetTokens?: number): number {
+  if (messageBudgetTokens === undefined) return MAX_DEFAULT_HEADROOM_TOKENS
+  const retainTokens = resolveRetainTokens(policy, messageBudgetTokens)
+  return Math.max(1, defaultHeadroomTokens(messageBudgetTokens, retainTokens))
 }
 
 /** Choose an explicit retention form or inherit the already-resolved fallback. */

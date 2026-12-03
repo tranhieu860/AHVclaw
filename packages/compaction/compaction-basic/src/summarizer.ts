@@ -11,11 +11,13 @@ import type {
   ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { resolveDefaultSummaryMaxTokens } from './config.ts'
+import type { ResolvedRetention } from './types.ts'
 
-interface SummaryConfig {
+type SummaryConfig = ResolvedRetention & {
   readonly summarizationProvider: string
   readonly summarizationModel: string
-  readonly maxTokens: number
+  readonly maxTokens: number | undefined
 }
 
 /** Exact provider/model pair that receives one summarization request. */
@@ -139,6 +141,18 @@ export async function summarizeWithLlm(
     )
   }
 
+  let maxTokens = config.maxTokens
+  if (maxTokens === undefined) {
+    const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+    const last = agent.session.requestHeader()?.config
+    const lastMaxTokens = last?.provider === target.provider && last.model === target.model
+      ? last.maxTokens
+      : undefined
+    const outputReserve = lastMaxTokens ?? info.defaultMaxTokens ?? 0
+    const budget = info.context === undefined ? undefined : info.context.contextWindow - outputReserve
+    maxTokens = resolveDefaultSummaryMaxTokens(config, budget)
+  }
+
   const assembler = new BlockAssembler()
   const messages: RequestMessage[] = [
     ...input.messages,
@@ -153,7 +167,7 @@ export async function summarizeWithLlm(
     messages,
     toolHistory: agent.session.toolHistory(),
     ...input.tools === undefined ? {} : { tools: [...input.tools] },
-    maxTokens: config.maxTokens,
+    maxTokens,
     sessionId: agent.session.id,
     purpose: 'compaction',
     ...signal === undefined ? {} : { signal },
@@ -173,7 +187,7 @@ export async function summarizeWithLlm(
     llmStreamCall: true,
     provider: options.provider,
     model: options.model,
-    maxTokens: config.maxTokens,
+    maxTokens,
     ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
   }
 }
