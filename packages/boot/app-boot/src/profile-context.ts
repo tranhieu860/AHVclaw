@@ -1,5 +1,8 @@
 /** Launcher-owned profile locations and composition inputs. */
-import { join } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, join, resolve } from 'node:path'
+import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { composeEntries, loadProfileDirectory, PROFILE_PATCH_FILENAME, type Profile } from './profile.ts'
 import { loadOptionalPatches, loadOverlayPatches } from './index.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -37,6 +40,60 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const TELEMETRY_ROW_ID = 'session-telemetry-otel'
+const AHV_BUNDLE = '@ahvclaw/dsh-bundle-ahv'
+const JSONL_PROVIDER = '@deepseek-ai/dsh-session-persistence-jsonl'
+const SQLITE_PROVIDER = '@deepseek-ai/dsh-session-persistence-sqlite'
+
+function usesAhvSessionStore(context: ProfileContext): boolean {
+  if (context.startedBundles.includes(AHV_BUNDLE)) return true
+  const require = createRequire(context.installAnchor)
+  // The installed AHV wrapper passes one of these overlays to the stock dsh profile.
+  return context.overlayPaths.some(path => {
+    const file = basename(path)
+    if (file !== 'cordis.patch.yml' && file !== 'cordis.patch.web.yml') return false
+    let installed: string
+    try { installed = require.resolve(`${AHV_BUNDLE}/${file}`) }
+    catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND') return false
+      throw error
+    }
+    return realpathSync(path) === realpathSync(installed)
+  })
+}
+
+function entryRows(entries: EntryOptions[]): EntryOptions[] {
+  return entries.flatMap(row => row.group && Array.isArray(row.config)
+    ? [row, ...entryRows(row.config)] : [row])
+}
+
+function ahvSessionPatches(context: ProfileContext, entries: EntryOptions[]): PatchOptions[] {
+  const root = join(context.home, 'sessions')
+  if (lstatSync(join(root, '.segments'), { throwIfNoEntry: false }) !== undefined) {
+    throw new Error(`AHV Session storage contains SQLite history at "${root}". Reconcile it into a verified JSONL root before starting AHV.`)
+  }
+  const rows = entryRows(entries)
+  const writer = rows.find(row => row.id === 'session-persistence-jsonl' && row.name === JSONL_PROVIDER)
+  if (writer === undefined) throw new Error('AHV requires the base JSONL Session persistence row')
+  const otherStores = rows.filter(row => row.name === SQLITE_PROVIDER || (row.name === JSONL_PROVIDER && row !== writer))
+  for (const row of [writer, ...otherStores]) {
+    if (row !== writer && row.disabled === true) continue
+    const configuredRoot: unknown = row.config?.root
+    const sameRoot = typeof configuredRoot === 'string'
+      ? resolve(context.cwd, configuredRoot) === root
+      : configuredRoot !== null && typeof configuredRoot === 'object' && '__jsExpr' in configuredRoot
+        && (configuredRoot.__jsExpr === "dshHomePath('sessions')" || configuredRoot.__jsExpr === 'dshHomePath("sessions")')
+    if (!sameRoot) {
+      throw new Error(`AHV cannot switch persistence row "${row.id}" from an unverified root. Reconcile all affected stores before using "${root}".`)
+    }
+  }
+  return [
+    { id: 'session-persistence-jsonl', disabled: false, config: { root, compression: 'zstd', requireCompatibleGenerations: true } },
+    ...otherStores.map(row => {
+      if (row.id === undefined) throw new Error('AHV Session persistence rows require an ID')
+      return { id: row.id, disabled: true }
+    }),
+  ]
+}
 
 /**
  * Resolve the telemetry opt-out switch into its boot patch. ANY non-empty
@@ -79,8 +136,9 @@ export function readProfilePatches(binName: string, context: ProfileContext, ini
     ...(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
     ...context.overlayPaths.flatMap(path => loadOverlayPatches(binName, path)),
   ])
-  const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv,
-    composeEntries([patches]).some(row => row.id === TELEMETRY_ROW_ID))
+  const entries = composeEntries([patches])
+  if (usesAhvSessionStore(context)) patches.push(...ahvSessionPatches(context, entries))
+  const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv, entries.some(row => row.id === TELEMETRY_ROW_ID))
   if (telemetryPatch !== undefined) patches.push(telemetryPatch)
   return patches
 }

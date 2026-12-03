@@ -26,3 +26,17 @@ The Node store is private to the user. Package cleanup takes the exclusive `$HOM
 2. Wait for every `ahv` wrapper and its child processes to finish, including wrappers that have yet to dispatch to Node and readers that have already opened the adapter. Wait for session writers to finish before taking the backup. The v0.2.115 wrapper can resolve the public adapter path again after it has started in the old checkout.
 3. Keep the current release and the verified rollback release available. Export the transactional installer from the reviewed destination commit and run it with `AHV_BRANCH="$ref" AHV_EXPECT_SHA="$sha" bash ./reviewed-install.sh`. Keep command admission paused during installation.
 4. Verify the selected SHA, public `ahv --version` and `ahv doctor --json` before reopening command admission.
+
+## Đối sổ lịch sử CLI và Web
+
+Dừng mọi CLI, bot, Web và tác vụ bảo trì còn dùng kho. Giữ bản sao toàn bộ kho phiên kèm database, WAL, kho lạnh và đường dẫn đã ghi trong các route SQLite. Giữ cả kho attachment ứng với DSH home. Chạy từ cây lõi nguồn, khi thư mục đích chưa tồn tại:
+
+```sh
+pnpm exec tsx scripts/prod/reconcile-session-stores.ts "$DSH_HOME/sessions" "$STAGE"
+```
+
+Đầu ra `$STAGE/sessions` dùng Zstandard JSONL; `$STAGE/reconciliation.json` chỉ xuất hiện sau khi mở lại từng ID và kiểm tra header, cut, số lượng, SHA-256 của toàn bộ chuỗi sự kiện. Công cụ đối chiếu hai chuỗi theo prefix chính xác. Nếu cùng header và cut, chỉ chuỗi dài hơn được chọn khi chuỗi ngắn là prefix. Với xung đột, ID gốc giữ nhánh JSONL, còn nhánh SQLite mở được dưới ID xác định trong manifest. Số thứ tự và nội dung của từng nhánh được giữ nguyên. Child sao riêng toàn bộ prefix fork, và manifest ghi nhận digest đích khi ID hay quan hệ parent đổi. Kho nguồn giữ nguyên qua toàn bộ quá trình. Nếu bị gián đoạn, giữ writers dừng và chạy lại với một đường dẫn stage mới. Chỉ dùng stage có manifest hoàn chỉnh và đã đối sổ độc lập.
+
+Nếu `retainedParentReferences` có mục, phiên đã hợp nhất vẫn mang parent của header JSONL đã có. Kiểm tra prefix của fork với ID gốc và ID nhánh SQLite trong manifest trước đổi selector. Công cụ giữ nguyên tham chiếu đã ghi trong sự kiện. Cấu hình đầu vào dùng kho Zstandard JSONL, cùng một đường dẫn gốc cho hai provider và route SQLite trỏ tới đường dẫn database đó. Kho đã dời đường dẫn, log plaintext và thế hệ JSONL có prefix xung đột cần xử lý riêng trước khi chuyển.
+
+Trước đổi selector, mở bằng đúng SHA đích trên bản sao stage. Đối chiếu tất cả ID, cut, digest và từng ACK đã nhận với lịch sử đích; chạy tìm nội dung nếu Web dùng FTS. Đưa kho đã thử vào vị trí `$DSH_HOME/sessions` khi các tiến trình còn dừng, giữ kho cũ làm bản sao. Gỡ cấu hình thay JSONL bằng SQLite khỏi profile nếu runtime đích là bản cũ, và tạo lại chỉ mục FTS từ kho mới. Mọi lỗi đọc, dữ liệu mới mà SHA đích từ chối, hay thay đổi nguồn sau khi chụp phải chặn việc đổi selector. Chỉ thực hiện đổi selector bằng quy trình triển khai riêng sau khi xác minh đủ các điều kiện.
