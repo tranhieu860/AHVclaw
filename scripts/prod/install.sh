@@ -11,7 +11,7 @@
 #   AHV_REPO_URL=https://github.com/tranhieu860/AHVclaw.git
 #   AHV_BRANCH=master
 #
-# Yêu cầu: bash, git, Node.js ≥ 22, ~3GB disk. Chạy trên Linux + macOS.
+# Yêu cầu: bash, git, Node.js theo engines.node của tag, ~3GB disk.
 
 set -euo pipefail
 
@@ -49,9 +49,9 @@ log "Kiểm tra prerequisites..."
 command -v git >/dev/null 2>&1 || fail "Cần \`git\`. Cài: apt install git / brew install git"
 
 if ! command -v node >/dev/null 2>&1; then
-  fail "Cần Node.js >= 22. Cài qua nvm:
+  fail "Cần Node.js. Với lõi hiện tại, cài Node 24 mới nhất qua nvm:
     curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-    exec \$SHELL -l && nvm install 22"
+    exec \$SHELL -l && nvm install 24"
 fi
 
 NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
@@ -112,7 +112,11 @@ log "Cài dependencies (mất 3-8 phút, tốn ~2GB disk)..."
 # Trừ lỗi bản vá (patches/, patchedDependencies): cây dựng tiếp mà thiếu vá thì
 # chạy được nhưng mang lỗi cũ — vd plugin đăng nhập xoá phiên Codex chết.
 pnpm_log="$(mktemp)"
-if PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --prefer-offline 2>&1 | tee "$pnpm_log"; [ "${PIPESTATUS[0]}" -ne 0 ]; then
+if PNPM_CONFIG_ENGINE_STRICT=true PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --prefer-offline 2>&1 | tee "$pnpm_log"; [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  if grep -q 'ERR_PNPM_UNSUPPORTED_ENGINE' "$pnpm_log"; then
+    rm -f "$pnpm_log"
+    fail "Node hoặc pnpm không phù hợp với tag đã chọn — xem phiên bản yêu cầu ở trên"
+  fi
   if grep -qE 'ERR_PNPM_(PATCH_FAILED|UNUSED_PATCH|INVALID_PATCH|PATCH_NOT_FOUND)' "$pnpm_log"; then
     rm -f "$pnpm_log"
     fail "pnpm install: bản vá trong patches/ không áp được — không dựng cây thiếu vá"
