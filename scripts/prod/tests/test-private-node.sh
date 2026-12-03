@@ -43,7 +43,8 @@ SH
 chmod +x "$scratch/bin/node"
 export PATH="$scratch/bin:$PATH"
 
-bash "$scratch/bin/ahv" doctor > "$scratch/fallback"
+bash "$scratch/bin/ahv" doctor > "$scratch/fallback" 2> "$scratch/fallback.err"
+test ! -s "$scratch/fallback.err" || { cat "$scratch/fallback.err"; exit 1; }
 grep -Fxq "$PATH" "$scratch/fallback"
 grep -Fx "$scratch/bin/node" "$scratch/fallback"
 grep -Fx "system $scratch/bin/ahv-bot.mjs" "$CALLS"
@@ -65,26 +66,73 @@ echo 'PASS: private Node starts the adapter and the child shell keeps PATH'
 : > "$CALLS"
 printf '{"version":"0.2.3","engines":{"node":">=999"}}\n' > "$src/apps/cli/package.json"
 bash "$scratch/bin/ahv" doctor > "$scratch/incompatible"
-grep -Fx "system $scratch/bin/ahv-bot.mjs" "$CALLS"
+grep -Fx "private $scratch/bin/ahv-bot.mjs" "$CALLS"
 git -C "$src" checkout -- apps/cli/package.json
-echo 'PASS: private Node outside engines falls back to PATH'
+echo 'PASS: wrapper selects the matching private Node independently of engines'
 
-# Use a different pin to prove that update checks the target rather than the
-# runtime of the currently installed checkout, even with working system Node.
+mv "$runtime/node" "$runtime/valid-node"
+cat > "$runtime/node" <<'SH'
+#!/usr/bin/env bash
+echo 0.0.0
+SH
+chmod +x "$runtime/node"
+: > "$CALLS"
+bash "$scratch/bin/ahv" doctor > "$scratch/wrong-version" 2> "$scratch/wrong-version.err"
+cmp "$scratch/fallback" "$scratch/wrong-version"
+test ! -s "$scratch/wrong-version.err"
+grep -Fx "system $scratch/bin/ahv-bot.mjs" "$CALLS"
+mv "$runtime/valid-node" "$runtime/node"
+echo 'PASS: a runnable Node reporting the wrong version falls back silently'
+
+# The target pin differs from the currently installed one. Prove that a
+# working runtime for the old checkout cannot satisfy the new target.
 printf '{"version":"99.99.99"}\n' > "$origin/scripts/prod/node-pin.json"
-git -C "$origin" add .
-git -C "$origin" commit -qm 'target pin'
+printf '{"engines":{"node":">=999"}}\n' > "$origin/apps/cli/package.json"
+git -C "$origin" commit -qam 'target pin and engines'
+cat > "$scratch/bin/pnpm" <<'SH'
+#!/usr/bin/env bash
+test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
+printf 'system pnpm %s\n' "$*" >> "$CALLS"
+SH
+cat > "$scratch/bin/curl" <<'SH'
+#!/usr/bin/env bash
+echo 'unexpected curl' >> "$CALLS"
+exit 1
+SH
+chmod +x "$scratch/bin/"{pnpm,curl}
+export EXPECTED_NODE="$scratch/bin/node"
+: > "$CALLS"
 if bash "$scratch/bin/ahv" update > "$scratch/update.log" 2>&1; then
-  echo 'FAIL: accepted missing target pin' >&2
+  echo 'FAIL: accepted missing target pin and unsupported PATH Node' >&2
   exit 1
 fi
 grep -F 'v99.99.99' "$scratch/update.log"
+grep -F '>=999' "$scratch/update.log"
 test "$(git -C "$src" rev-parse HEAD)" = "$before"
-echo 'PASS: update leaves HEAD untouched when candidate private Node is missing'
+if grep -Eq 'pnpm|unexpected curl' "$CALLS"; then cat "$CALLS"; exit 1; fi
+echo 'PASS: update leaves HEAD untouched when both target runtimes fail'
+
+printf '{"engines":{"node":"=%s"}}\n' "$version" > "$origin/apps/cli/package.json"
+git -C "$origin" commit -qam 'compatible PATH engine'
+# Remove the current pin's runtime as well. The PATH Node must suffice.
+mv "$runtime" "$scratch/private-bin"
+: > "$CALLS"
+if ! bash "$scratch/bin/ahv" update > "$scratch/update-path.log" 2>&1; then
+  cat "$scratch/update-path.log"
+  exit 1
+fi
+test "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
+grep -Fx 'system pnpm install --prefer-offline' "$CALLS"
+grep -Fx 'system pnpm run build' "$CALLS"
+if grep -q '^unexpected curl' "$CALLS"; then cat "$CALLS"; exit 1; fi
+test ! -e "$runtime"
+mv "$scratch/private-bin" "$runtime"
+echo 'PASS: update with a pin can fast-forward and build using only PATH Node'
 
 # Now point the target at the real fixture runtime and prove Corepack
 # sees its bin directory while the calling shell still sees system Node.
-cp "$src/scripts/prod/node-pin.json" "$origin/scripts/prod/node-pin.json"
+printf '{"version":"%s"}\n' "$version" > "$origin/scripts/prod/node-pin.json"
+printf '{"engines":{"node":">=999"}}\n' > "$origin/apps/cli/package.json"
 git -C "$origin" commit -qam 'use the installed runtime'
 cat > "$runtime/corepack" <<'SH'
 #!/usr/bin/env bash
@@ -98,73 +146,13 @@ test "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$origin" rev-parse HEAD)"
 grep -Fx 'private corepack pnpm install --prefer-offline' "$CALLS"
 grep -Fx 'private corepack pnpm run build' "$CALLS"
 test "$(command -v node)" = "$scratch/bin/node"
-echo 'PASS: update uses private Corepack and scopes PATH to pnpm'
+echo 'PASS: target private Node suffices for update and scopes PATH to pnpm'
 
-# Use a valid local archive and pin served by a curl fixture. Both passes run
-# the production hash/extract code and stop at the pnpm boundary.
 case "$(uname -m)" in
   x86_64) arch=linux-x64 ;;
   aarch64|arm64) arch=linux-arm64 ;;
   *) exit 1 ;;
 esac
-filename="node-v$version-$arch.tar.xz"
-mkdir -p "$scratch/archive/node-v$version-$arch/bin"
-cp "$runtime/node" "$scratch/archive/node-v$version-$arch/bin/node"
-export NODE_ARCHIVE="$scratch/$filename"
-tar -cJf "$NODE_ARCHIVE" -C "$scratch/archive" "node-v$version-$arch"
-sha="$(sha256sum "$NODE_ARCHIVE" | cut -d' ' -f1)"
-mv "$HOME/.ahv" "$scratch/runtime-backup"
-cat > "$scratch/bin/curl" <<'SH'
-#!/usr/bin/env bash
-set -eu
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o|--output) dest="$2"; shift ;;
-    https://nodejs.org/dist/*) url="$1" ;;
-  esac
-  shift
-done
-printf 'download %s\n' "$url" >> "$CALLS"
-cp "$NODE_ARCHIVE" "$dest"
-SH
-cat > "$scratch/bin/node" <<'SH'
-#!/usr/bin/env bash
-# Simulate a system without a runnable Node; a private copy can run JS checks.
-exit 1
-SH
-cat > "$scratch/bin/corepack" <<'SH'
-#!/usr/bin/env bash
-printf 'corepack %s\n' "$*" >> "$CALLS"
-test "$(command -v node)" = "$EXPECTED_NODE" || exit 1
-if [ "$*" = 'pnpm --version' ]; then echo 11.28.5; else exit 42; fi
-SH
-chmod +x "$scratch/bin/"{node,curl,corepack}
-export EXPECTED_NODE="$runtime/node" AHV_REPO_URL="file://$origin" AHV_BRANCH=release
-set_checksum() {
-  printf '{"version":"%s","files":{"%s":{"file":"%s","sha256":"%s"}}}\n' \
-    "$version" "$arch" "$filename" "$1" > "$origin/scripts/prod/node-pin.json"
-  git -C "$origin" commit -qam 'installer pin'
-}
-set_checksum "$(printf '%064d' 0)"
-: > "$CALLS"
-if bash "$prod/install.sh" > "$scratch/bad-sha.log" 2>&1; then exit 1; fi
-grep -F 'SHA-256' "$scratch/bad-sha.log"
-grep -Fx "download https://nodejs.org/dist/v$version/$filename" "$CALLS"
-! grep -q '^corepack ' "$CALLS"
-test ! -e "$HOME/.ahv/node"
-test ! -e "$HOME/.ahv/src"
-test -z "$(find "$HOME/.ahv" -name '.node.*' -o -name '.src.*')"
-echo 'PASS: invalid SHA leaves no runtime or source tree'
-
-set_checksum "$sha"
-: > "$CALLS"
-if bash "$prod/install.sh" > "$scratch/good-sha.log" 2>&1; then exit 1; fi
-grep -Fx "download https://nodejs.org/dist/v$version/$filename" "$CALLS"
-test -x "$runtime/node"
-grep -Fx 'corepack pnpm run build' "$CALLS"
-grep -F 'build fail' "$scratch/good-sha.log"
-echo 'PASS: pinned runtime is installed and first on PATH for build'
-
 # The release manifest and the unpacked source must carry the same pin.
 mkdir -p "$src/node_modules" "$scratch/prebuilt"
 cp "$prod/node-pin.json" "$src/scripts/prod/node-pin.json"

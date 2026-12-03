@@ -32,15 +32,18 @@ print(version)
 '
 }
 
-check_node() {
-  local runtime="$1" expected="$2"
-  shift 2
-  "$runtime" -e '
-    const [expected, ...manifests] = process.argv.slice(1)
-    if (expected && process.versions.node !== expected) {
-      console.error(`ahv: Node riêng cần v${expected}, hiện có ${process.version}.`)
-      process.exit(1)
-    }
+pinned_node() {
+  local version="$1" candidate actual
+  candidate="$HOME/.ahv/node/v$version/bin/node"
+  [ -x "$candidate" ] || return 1
+  actual="$("$candidate" -p 'process.versions.node' 2>/dev/null)" || return 1
+  [ "$actual" = "$version" ] || return 1
+  printf '%s\n' "$candidate"
+}
+
+check_path_node_engines() {
+  node -e '
+    const manifests = process.argv.slice(1)
     const { satisfies, validRange } = require("semver")
     const ranges = new Set(manifests.map(text => JSON.parse(text).engines?.node))
     ranges.delete(undefined)
@@ -54,24 +57,14 @@ check_node() {
         process.exit(1)
       }
     }
-  ' "$expected" "$@"
+  ' "$@"
 }
 
 cd "$FORK"
 NODE=node
 pin="$FORK/scripts/prod/node-pin.json"
-if [ -f "$pin" ]; then
-  if version="$(node_pin_version < "$pin" 2>/dev/null)"; then
-    candidate="$HOME/.ahv/node/v$version/bin/node"
-    if [ -x "$candidate" ] && check_node "$candidate" "$version" \
-      "$(cat apps/cli/package.json)" "$(cat package.json)" >/dev/null 2>&1; then
-      NODE="$candidate"
-    else
-      echo "ahv: Node riêng v$version không dùng được tại $candidate, thử Node trên PATH." >&2
-    fi
-  else
-    echo "ahv: pin Node không hợp lệ tại $pin, thử Node trên PATH." >&2
-  fi
+if [ -f "$pin" ] && version="$(node_pin_version < "$pin" 2>/dev/null)"; then
+  NODE="$(pinned_node "$version")" || NODE=node
 fi
 
 # dsh 0.2 uploads the session-log prefix to DeepSeek's collector when a user
@@ -232,21 +225,21 @@ case "${1:-}" in
     # (including via git pull) could select a different, unchecked commit.
     cli_manifest="$(git show "$target:apps/cli/package.json")"
     root_manifest="$(git show "$target:package.json")"
-    update_node="$NODE"
+    update_node=node
     target_version=""
     if git cat-file -e "$target:scripts/prod/node-pin.json" 2>/dev/null; then
       target_version="$(git show "$target:scripts/prod/node-pin.json" | node_pin_version)" || {
         echo "ahv update: pin Node không hợp lệ ở bản đích." >&2
         exit 1
       }
-      update_node="$HOME/.ahv/node/v$target_version/bin/node"
-      if [ ! -x "$update_node" ]; then
-        echo "ahv update: thiếu Node riêng v$target_version tại $update_node, giữ bản đang chạy. Dùng install.sh để cấp Node." >&2
-        exit 1
-      fi
+      update_node="$(pinned_node "$target_version")" || update_node=node
     fi
-    if ! check_node "$update_node" "$target_version" "$cli_manifest" "$root_manifest"; then
-      echo "ahv update: Node của bản đích không dùng được, giữ bản đang chạy." >&2
+    if [ "$update_node" = node ] && ! check_path_node_engines "$cli_manifest" "$root_manifest"; then
+      if [ -n "$target_version" ]; then
+        echo "ahv update: cần Node riêng v$target_version chạy được tại $HOME/.ahv/node/v$target_version/bin/node hoặc Node trên PATH đạt engines.node của bản đích. Giữ bản đang chạy." >&2
+      else
+        echo "ahv update: cần Node trên PATH đạt engines.node của bản đích. Giữ bản đang chạy." >&2
+      fi
       exit 1
     fi
     build_path="$PATH"
