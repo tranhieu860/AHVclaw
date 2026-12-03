@@ -335,26 +335,51 @@ function execCapture(cmd, args, opts = {}) {
 }
 
 // ── sessions ────────────────────────────────────────────────────────────
-// dsh-session-persistence-jsonl ghi mỗi batch append là 1 zstd frame độc
-// lập, các frame concat vào 1 file. `zstdDecompressSync` chỉ decode frame
-// đầu (header), nên bot phải iterate qua từng frame theo zstd magic
-// 0x28B52FFD để có toàn bộ events. Xem
-// packages/session/session-persistence-jsonl/README.md "Physical encoding".
-const ZSTD_MAGIC = Buffer.from([0x28, 0xB5, 0x2F, 0xFD])
-
+// Each append batch is one independent frame. Walk headers and block sizes
+// as in session-persistence-jsonl's scanZstdFrames: magic can occur inside a
+// block, and Node 24 can decompress every frame in a supplied suffix.
 function decodeZstdMultiFrame(buf) {
   if (typeof zlib.zstdDecompressSync !== 'function') {
     throw new Error('Node.js không hỗ trợ giải nén zstd. Kiểm tra bằng ahv doctor.')
   }
+  if (buf.length === 0) throw new Error('corrupt Zstandard session log: empty input')
   const chunks = []
-  let off = 0
-  while (off < buf.length) {
-    if (!buf.subarray(off, off + 4).equals(ZSTD_MAGIC)) break
-    const remaining = buf.subarray(off)
-    chunks.push(zlib.zstdDecompressSync(remaining))
-    const nextMagic = remaining.indexOf(ZSTD_MAGIC, 4)
-    if (nextMagic < 0) break
-    off += nextMagic
+  let offset = 0
+  while (offset < buf.length) {
+    const start = offset
+    const torn = () => new Error(`corrupt Zstandard session log: incomplete frame at byte ${start}`)
+    if (buf.length - offset < 5) throw torn()
+    if (buf.readUInt32LE(offset) !== 0xFD2FB528) {
+      throw new Error(`corrupt Zstandard session log: invalid frame magic at byte ${offset}`)
+    }
+    const descriptor = buf[offset + 4]
+    if ((descriptor & 0x18) !== 0) {
+      throw new Error(`corrupt Zstandard session log: reserved frame-header bit at byte ${offset + 4}`)
+    }
+    const singleSegment = (descriptor & 0x20) !== 0
+    const checksum = (descriptor & 0x04) !== 0
+    const dictionaryFlag = descriptor & 0x03
+    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag
+    const contentSizeFlag = descriptor >>> 6
+    const contentSizeBytes = contentSizeFlag === 0 ? Number(singleSegment) : 1 << contentSizeFlag
+    offset += 5 + Number(!singleSegment) + dictionaryBytes + contentSizeBytes
+    for (;;) {
+      if (buf.length - offset < 3) throw torn()
+      const block = buf.readUIntLE(offset, 3)
+      const blockType = (block >>> 1) & 0x03
+      if (blockType === 0x03) {
+        throw new Error(`corrupt Zstandard session log: reserved block type at byte ${offset}`)
+      }
+      offset += 3 + (blockType === 0x01 ? 1 : block >>> 3)
+      if ((block & 1) !== 0) break
+    }
+    if (checksum) offset += 4
+    if (offset > buf.length) throw torn()
+    try {
+      chunks.push(zlib.zstdDecompressSync(buf.subarray(start, offset)))
+    } catch (cause) {
+      throw new Error(`corrupt Zstandard session log: frame at byte ${start} failed validation`, { cause })
+    }
   }
   return Buffer.concat(chunks)
 }
@@ -387,7 +412,7 @@ function sessionLogGenerations(sessionPath) {
  * on first open and leaves the source in place, which is what lets a rollback
  * to the 0.1 CLI keep reading it. Normally the newest generation is live. After
  * a rollback the old CLI appends to the version-0 file again, so the file written
- * last is live for inspection. Resume stops if the two histories diverged.
+ * last is used for inspection. Write access checks retained history in the store.
  *
  * @param sessionPath - one session directory.
  * @returns the log path, or null when the directory holds none.
@@ -426,9 +451,9 @@ function findSessionFiles() {
   return result.sort((a, b) => b.mtime - a.mtime)
 }
 
-function readSessionMeta(entry) {
+function readSessionMeta(entry, { decoded } = {}) {
   try {
-    const events = decodeSessionJsonl(entry.path)
+    const events = decoded ?? decodeSessionJsonl(entry.path)
     const header = events[0]
     // Count turn boundaries + assistant messages để bot phân biệt session
     // rỗng vs session có nội dung. Packed rows (text-chunks) count as many
@@ -460,7 +485,7 @@ function readSessionMeta(entry) {
 
 function sessionsList() {
   const entries = findSessionFiles()
-  const list = entries.map(readSessionMeta)
+  const list = entries.map(entry => readSessionMeta(entry))
   printJson({ sessions: list, count: list.length, root: SESSIONS_ROOT })
 }
 
@@ -476,21 +501,16 @@ function sessionsShow(sessionId) {
   if (!sessionId) {
     errJson('internal_error', 'sessions show: cần truyền SESSION_ID', true, 0, 2)
   }
-  const entries = findSessionFiles()
-  const match = entries.find(e => {
-    try {
-      const events = decodeSessionJsonl(e.path)
-      return events[0]?.id === sessionId
-    } catch { return false }
-  })
-  if (!match) {
-    errJson('internal_error', `session not found: ${sessionId}`, true, 0, 1)
+  for (const entry of findSessionFiles()) {
+    let events
+    try { events = decodeSessionJsonl(entry.path) } catch { continue }
+    if (events[0]?.id !== sessionId) continue
+    const meta = readSessionMeta(entry, { decoded: events })
+    // Preview only a bounded tail of the decoded rows.
+    const tail = events.slice(-20).map(e => ({ seq: e.seq, type: e.type }))
+    return printJson({ ...meta, tail_events: tail })
   }
-  const meta = readSessionMeta(match)
-  const events = decodeSessionJsonl(match.path)
-  // Preview: header + tail 20 events (không dump toàn bộ để tránh huge output)
-  const tail = events.slice(-20).map(e => ({ seq: e.seq, type: e.type }))
-  printJson({ ...meta, tail_events: tail })
+  errJson('internal_error', `session not found: ${sessionId}`, true, 0, 1)
 }
 
 // ── subscriptions login (Grok/Codex/Claude via dsh-plugin-subscriptions) ─

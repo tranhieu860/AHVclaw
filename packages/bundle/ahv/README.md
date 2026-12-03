@@ -24,7 +24,7 @@ Cần env var `AHV_API_KEY` cho router `auto.ahvchat.com/v1`.
 - **Web search**: tắt (DeepSeek search cần key riêng ta không có; sẽ
   mount Brave/Tavily/AHV-native trong bản sau).
 - **System prompt**: persona tiếng Việt ngắn gọn, chỉ dùng biến `{{model}}`/`{{provider}}` (từ lõi 0.2.1 thư mục làm việc do dịch vụ working-directory gửi, không còn `{{cwd}}`). Với `ahv run --system-file F`, bot-runner thêm section `ahv:system-file` (chỗ persona suffix) chứa nguyên văn F, không nội suy `{{…}}`.
-- Resume trên cầu kiểm workspace bằng chế độ chỉ đọc trước khi mở phiên. Nếu thư mục gốc dùng cho sandbox mất nhưng workspace sau cùng vẫn còn, CLI trả `bridge_workspace_unavailable` để giữ ID phiên. Nếu cả hai đã mất, CLI trả `session_dir_missing` cho phiên chỉ có một lịch sử. Nếu log V0 có mtime bằng hoặc mới hơn log đã nâng, CLI giữ ID cùng cả hai thế hệ và yêu cầu đối chiếu lịch sử trước khi nối phiên.
+- Resume trên cầu kiểm workspace bằng chế độ chỉ đọc trước khi mở phiên. Nếu thư mục gốc dùng cho sandbox mất nhưng workspace sau cùng vẫn còn, CLI trả `bridge_workspace_unavailable` để giữ ID phiên. Nếu cả hai đã mất, CLI trả `session_dir_missing` cho phiên chỉ có một lịch sử. Khi có nhiều thế hệ JSONL, mỗi lịch sử cũ phải khớp header, dấu mốc fork và chuỗi sự kiện đầu của thế hệ được mở ghi sau khi đọc theo định dạng hiện tại. Nếu không đối chiếu được, CLI giữ các log và yêu cầu người dùng sao lưu, đối chiếu lịch sử.
 - **`ahv run` kết thúc** khi agent rảnh và không còn subagent con chạy: từ lõi 0.2.1, câu trả lời của subagent về bằng thông báo hoàn tất mở thêm một lượt của agent cha. Lỗi `agent/error` không có `turn/end` sau đó làm lượt chạy thất bại (như runner headless của upstream).
 
 ## Plugin thêm so với base

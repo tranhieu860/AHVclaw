@@ -89,6 +89,14 @@ export interface SessionLocation {
   readonly path: string
 }
 
+/** Retained Session generations cannot be reconciled automatically for write access. */
+export class SessionGenerationConflictError extends Error {
+  constructor() {
+    super('Retained session generations may contain different history. Keep and back up the log files and reconcile them before resuming.')
+    this.name = 'SessionGenerationConflictError'
+  }
+}
+
 /** Durable session contents failed validation after a successful backend read. */
 export class SessionPersistenceCorruptionError extends Error {
   /**

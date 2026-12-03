@@ -4,6 +4,11 @@
 # duplicate-loader-id errors and only adds AHV-specific rewiring + the two
 # extras web-app doesn't ship (dsh-market UI + superpowers-dsh skills).
 
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    requireCompatibleGenerations: true
+
 # --- LLM routing (same as headless variant) -----------------------------
 
 - id: agent-default-model

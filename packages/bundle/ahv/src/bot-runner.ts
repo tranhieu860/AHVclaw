@@ -21,7 +21,6 @@ import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
-import { hasSessionGenerationConflict } from './session-generation.ts'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -30,7 +29,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-subagent'
-import type {} from '@deepseek-ai/dsh-session-persistence'
+import { SessionGenerationConflictError } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-working-directory'
 
 /** Stable Cordis plugin name. */
@@ -111,6 +110,12 @@ function emit(io: BotIo, event: BotEvent): void {
  * often surface as fetch failures that the bot classifies as recoverable.
  */
 function classifyError(error: unknown): { code: BotErrorCode; terminal: boolean; retryAfterSec: number; message: string } {
+  if (error instanceof SessionGenerationConflictError) {
+    return {
+      code: 'internal_error', terminal: true, retryAfterSec: 0,
+      message: 'Các thế hệ log phiên có thể chứa lịch sử khác nhau. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.',
+    }
+  }
   const raw = error instanceof Error ? error.message : String(error)
   const lower = raw.toLowerCase()
   // Every branch keeps the underlying text. Replacing it with a fixed phrase
@@ -398,18 +403,6 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         }
         missingRoot = root
       }
-    }
-
-    const location = resumed ? (await persistence?.stat(SessionId(targetId)))?.location : undefined
-    if (location?.kind === 'jsonl' && await hasSessionGenerationConflict(location.path)) {
-      const message = 'Phiên có hai thế hệ log sau khi lùi bản. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.'
-      if (config.output === 'jsonl') {
-        emit(io, { type: 'error', code: 'internal_error', terminal: true, retry_after_sec: 0, message })
-      } else {
-        io.stderr.write(`ahv-bot: ${message}\n`)
-      }
-      io.exit(1)
-      return
     }
 
     if (missingRoot !== undefined) {
