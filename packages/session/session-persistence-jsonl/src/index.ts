@@ -675,20 +675,26 @@ class JsonlSessionPersistence extends SessionPersistence {
       // A published own catalog already represents the matching discovery facts.
       // Keep synthesized entries out of the predecessor prefix when those facts
       // were recorded later. Events actually stored in the predecessor still compare exactly.
-      const publishedCatalog = new Map<unknown, SessionFormatJsonObject>()
+      const publishedCatalog = new Map<string, { childCreatedAt: number; mode: string; label: string | undefined }>()
       if (stored.status === 'current') {
         for (const event of stored.events) {
           const type: string = event.type
-          if (event.seq >= stored.inheritedEventCount && type === 'subagent/catalog'
-            && isSessionFormatJsonObject(event.data)) {
-            publishedCatalog.set(event.data['childId'], event.data)
+          if (event.seq < stored.inheritedEventCount || type !== 'subagent/catalog') continue
+          const data: unknown = event.data
+          if (!isSessionFormatJsonObject(data)) continue
+          const { childId, childCreatedAt, mode, label } = data
+          if (typeof childId === 'string' && typeof childCreatedAt === 'number'
+            && typeof mode === 'string' && (label === undefined || typeof label === 'string')) {
+            publishedCatalog.set(childId, { childCreatedAt, mode, label })
           }
         }
       }
       const hasPublishedCatalog = (fact: SessionFormatJsonObject) => {
-        const entry = publishedCatalog.get(fact['childId'])
-        return entry !== undefined && entry['childCreatedAt'] === fact['childCreatedAt']
-          && entry['mode'] === fact['mode'] && entry['label'] === fact['label']
+        const childId = fact['childId']
+        if (typeof childId !== 'string') return false
+        const entry = publishedCatalog.get(childId)
+        return entry !== undefined && entry.childCreatedAt === fact['childCreatedAt']
+          && entry.mode === fact['mode'] && entry.label === fact['label']
       }
       for (const predecessor of predecessors) {
         const previous = await this.prepareStoredMigration(
