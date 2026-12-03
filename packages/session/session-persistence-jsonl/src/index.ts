@@ -19,10 +19,11 @@ import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import pLimit, { type LimitFunction } from 'p-limit'
 import {
   SessionPersistence, SessionFormatUnsupportedError,
-  SessionPersistenceCorruptionError,
+  SessionGenerationConflictError, SessionPersistenceCorruptionError,
   SessionAlreadyExistsError, SessionPersistenceNotFoundError,
   assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
@@ -115,6 +116,8 @@ export interface Config {
   root: string
   /** Physical encoding; defaults to checksummed Zstandard frames. */
   compression?: JsonlCompression
+  /** Require every retained generation to be a logical prefix before opening a writer. */
+  requireCompatibleGenerations?: boolean
   /**
    * Maximum directory, header, and stat reads in flight across all concurrent
    * listings of this backend (`list()`, the root encoding check, and historical
@@ -193,10 +196,15 @@ function freezeStoredEvents(events: SessionEvent[]): FrozenStoredEvents {
 }
 
 /** One authoritative immutable generation selected from a Session directory. */
-interface ResolvedJsonlGeneration {
+interface ResolvedJsonlGeneration extends JsonlGenerationSource {
+  readonly currentPath: string
+  readonly predecessors: readonly JsonlGenerationSource[]
+  readonly hasVersionZeroAlias: boolean
+}
+
+interface JsonlGenerationSource {
   readonly sourcePath: string
   readonly sourceVersion: number
-  readonly currentPath: string
 }
 
 /** One listed generation header and the file revision it was read from. */
@@ -475,6 +483,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param access - `read` (no ownership) or `write` (atomic in-process claim).
    * @param options - optional cancellation.
    * @returns the open handle.
+   * @throws SessionGenerationConflictError when the configured write check cannot reconcile retained history.
    */
   async open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
@@ -518,8 +527,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     try {
       const resolved = await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
+      const compatibility = this.config.requireCompatibleGenerations
+        ? await this.checkGenerationHistory(id, resolved, options?.signal)
+        : undefined
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
-      const prepared = await this.requireStoredLog(id, options?.signal)
+      const verified = await compatibility?.validate()
+      const prepared = compatibility?.stored ?? await this.requireStoredLog(id, options?.signal, verified)
       options?.signal?.throwIfAborted()
       let stored: CurrentStoredLog
       if (prepared.status === 'prepared') {
@@ -647,10 +660,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
   // --- handle-facing storage internals (package-private via the handle class below) ---
 
   /** Resolve and read one stored log, refusing loudly when the artifact is absent. */
-  private async requireStoredLog(id: SessionId, signal?: AbortSignal): Promise<StoredLog> {
+  private async requireStoredLog(
+    id: SessionId, signal?: AbortSignal, verified?: ResolvedJsonlGeneration,
+  ): Promise<StoredLog> {
     await this.tracker.closeCompletion(id)
     signal?.throwIfAborted()
-    const selected = await this.findLog(id, signal)
+    const selected = verified ?? await this.findLog(id, signal)
     if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
     if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
       const sourceRevision = fileRevision(await stat(selected.sourcePath, { bigint: true }))
@@ -714,6 +729,52 @@ export class JsonlSessionPersistence extends SessionPersistence {
     )
   }
 
+  /** Compare retained generations using the same restore pipeline as ordinary reads. */
+  private async checkGenerationHistory(
+    id: SessionId,
+    selected: ResolvedJsonlGeneration,
+    signal?: AbortSignal,
+  ): Promise<{ stored: StoredLog | undefined; validate(): Promise<ResolvedJsonlGeneration> }> {
+    if (selected.hasVersionZeroAlias) throw new SessionGenerationConflictError()
+    const { sourcePath, predecessors } = selected
+    const stored = predecessors.length === 0 ? undefined : await this.requireStoredLog(id, signal, selected)
+    const revisions = new Map<string, PersistenceRevision>()
+    const relatedSources: Array<() => Promise<void>> = []
+    if (stored !== undefined) {
+      const checksSignal = signal ?? new AbortController().signal
+      revisions.set(sourcePath, stored.revision)
+      if (stored.status === 'prepared') relatedSources.push(stored.validateRelatedSources)
+      for (const predecessor of predecessors) {
+        const previous = await this.prepareStoredMigration(
+          id, { ...selected, ...predecessor }, checksSignal,
+        )
+        if (!isDeepStrictEqual(previous.meta, stored.meta)
+          || previous.inheritedEventCount !== stored.inheritedEventCount
+          || previous.events.length > stored.events.length
+          || !previous.events.every((event, index) => isDeepStrictEqual(event, stored.events[index]))) {
+          throw new SessionGenerationConflictError()
+        }
+        revisions.set(predecessor.sourcePath, previous.revision)
+        relatedSources.push(previous.validateRelatedSources)
+      }
+    }
+    const validate = async () => {
+      const current = await this.findLog(id, signal)
+      if (current?.sourcePath !== sourcePath || current.hasVersionZeroAlias
+        || !isDeepStrictEqual(current.predecessors, predecessors)) {
+        throw new SessionGenerationConflictError()
+      }
+      for (const verify of relatedSources) await verify()
+      for (const [path, revision] of revisions) {
+        if (fileRevision(await stat(path, { bigint: true })) !== revision) {
+          throw new SessionGenerationConflictError()
+        }
+      }
+      return current
+    }
+    return { stored, validate }
+  }
+
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
   private async loadStoredMigration(
     id: SessionId,
@@ -734,7 +795,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       this.coldLogMemo.set(id, memoized)
       return memoized
     }
-    return this.prepareStoredMigration(id, selected, signal)
+    const stored = await this.prepareStoredMigration(id, selected, signal)
+    this.memoizeStoredLog(id, stored)
+    return stored
   }
 
   /** Await shared preparation for one caller and abort it only after its last waiter leaves. */
@@ -811,7 +874,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     assertStoredId(id, meta)
     const events = prepared.artifact.events as SessionEvent[]
     validateStoredEvents(meta, events, { kind: 'jsonl', path: selected.sourcePath })
-    const stored: PreparedStoredLog = {
+    return {
       status: 'prepared',
       validateRelatedSources,
       meta,
@@ -822,8 +885,6 @@ export class JsonlSessionPersistence extends SessionPersistence {
       revision: fileRevision(prepared.sourceIdentity),
       publication: { source: selected, value: prepared },
     }
-    this.memoizeStoredLog(id, stored)
-    return stored
   }
 
   /** Publish a prepared historical log before granting write access. */
@@ -1675,11 +1736,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
       }
     }
     if (opposite.length > 0) throw this.encodingMismatch(opposite[0] as string)
-    const latest = generations.sort((left, right) => right.version - left.version)[0]
+    const [latest, ...predecessors] = generations.sort((left, right) => right.version - left.version)
     if (latest === undefined) return undefined
     return {
       sourcePath: latest.path,
       sourceVersion: latest.version,
+      predecessors: predecessors.map(({ path, version }) => ({ sourcePath: path, sourceVersion: version })),
+      hasVersionZeroAlias: entries.some(entry => /^session\.v0\.jsonl(?:\.zstd)?$/.test(entry.name)),
       currentPath: join(
         dir,
         generationLogFilename(sessionFormatCatalog.currentVersion, this.compression),
@@ -1926,6 +1989,7 @@ export const name = 'session-persistence-jsonl'
 export const Config: z<Config> = z.object({
   root: z.string().required(),
   compression: JsonlCompressionSchema,
+  requireCompatibleGenerations: z.boolean().default(false),
   listConcurrency: z.natural().min(1).default(DEFAULT_LIST_CONCURRENCY),
 })
 

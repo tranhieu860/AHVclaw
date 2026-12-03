@@ -6,6 +6,11 @@
 # (patch semantics — not deep merge). Row ids that don't exist in base
 # would be silently ignored, so this file mirrors base's ids exactly.
 
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    requireCompatibleGenerations: true
+
 # --- LLM routing ---------------------------------------------------------
 
 # Point the default agent model at AHV AI. Provider name matches the route
