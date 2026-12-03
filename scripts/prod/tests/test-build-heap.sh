@@ -110,7 +110,7 @@ else fail "junk meminfo exited $rc with '$got'"; fi
 
 # The sizing must run before the build, not after it.
 heap_line="$(grep -n '^apply_build_heap_limit$' "$INSTALL" | head -1 | cut -d: -f1)"
-build_line="$(grep -n 'pnpm run build' "$INSTALL" | grep -v ':[[:space:]]*#' | head -1 | cut -d: -f1)"
+build_line="$(grep -nE '^PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=.* run build' "$INSTALL" | grep -v ':[[:space:]]*#' | head -1 | cut -d: -f1)"
 if [ -n "$heap_line" ] && [ -n "$build_line" ] && [ "$heap_line" -lt "$build_line" ]; then
   pass "sizing runs before the build (line $heap_line < $build_line)"
 else

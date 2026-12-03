@@ -54,27 +54,6 @@ if ! command -v node >/dev/null 2>&1; then
     exec \$SHELL -l && nvm install 24"
 fi
 
-NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
-if [ "$NODE_MAJOR" -lt 22 ]; then
-  fail "Node.js $(node -v) quá cũ. Cần >= 22. Nâng cấp: nvm install 22 && nvm use 22"
-fi
-
-if ! command -v pnpm >/dev/null 2>&1; then
-  log "Cài pnpm 10 qua corepack..."
-  if ! corepack enable 2>/dev/null; then
-    sudo corepack enable 2>/dev/null || fail "corepack enable fail — cài pnpm thủ công: npm i -g pnpm"
-  fi
-  corepack prepare pnpm@10.11.0 --activate
-fi
-
-PNPM_MAJOR=$(pnpm -v | cut -d. -f1)
-if [ "$PNPM_MAJOR" -lt 10 ]; then
-  warn "pnpm $(pnpm -v) < 10, đang nâng cấp..."
-  corepack prepare pnpm@10.11.0 --activate
-fi
-
-log "OK Node $(node -v), pnpm $(pnpm -v), git $(git --version | awk '{print $3}')"
-
 mkdir -p "$AHV_HOME"
 
 if [ -d "$SRC/.git" ]; then
@@ -104,6 +83,52 @@ else
   cd "$SRC"
 fi
 
+# A cold install has no workspace dependencies yet. Node's npm installation
+# carries semver, so the check can run before starting the selected pnpm.
+node -e '
+  const { createRequire } = require("node:module")
+  const { realpathSync } = require("node:fs")
+  let semver
+  try {
+    semver = require("semver")
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error
+    const npm = process.argv[1]
+    if (!npm) throw new Error("Cần npm đi kèm Node.js để kiểm engines.node khi cài sạch.")
+    semver = createRequire(realpathSync(npm))("semver")
+  }
+  const manifests = [require("./apps/cli/package.json"), require("./package.json")]
+  const ranges = new Set(manifests.map(manifest => manifest.engines?.node))
+  ranges.delete(undefined)
+  for (const range of ranges) {
+    if (typeof range !== "string" || !range.trim() || !semver.validRange(range)) {
+      throw new Error("engines.node không hợp lệ ở bản đã chọn.")
+    }
+    if (!semver.satisfies(process.versions.node, range)) {
+      throw new Error(`Node.js ${process.version} không thỏa engines.node ${range}.`)
+    }
+  }
+' "$(command -v npm || true)" || fail "Kiểm tra Node của bản đã chọn thất bại. Nâng cấp: nvm install 24 && nvm use 24"
+
+PACKAGE_MANAGER="$(node -p 'require("./package.json").packageManager || ""')"
+case "$PACKAGE_MANAGER" in
+  pnpm@?*) ;;
+  *) fail "packageManager của bản đã chọn phải khai pnpm@<version>" ;;
+esac
+PNPM=(pnpm)
+if command -v corepack >/dev/null 2>&1; then
+  PNPM=(corepack pnpm)
+  if ! command -v pnpm >/dev/null 2>&1; then
+    corepack enable pnpm 2>/dev/null || fail "corepack enable fail — cài $PACKAGE_MANAGER: npm i -g $PACKAGE_MANAGER"
+  fi
+fi
+PNPM_VERSION="$("${PNPM[@]}" --version)" || fail "Cần $PACKAGE_MANAGER. Cài: npm i -g $PACKAGE_MANAGER"
+wanted_pnpm="${PACKAGE_MANAGER#pnpm@}"
+if [ "$PNPM_VERSION" != "${wanted_pnpm%%+*}" ]; then
+  fail "pnpm $PNPM_VERSION không khớp $PACKAGE_MANAGER. Cài: npm i -g $PACKAGE_MANAGER"
+fi
+log "OK Node $(node -v), pnpm $PNPM_VERSION, git $(git --version | awk '{print $3}')"
+
 log "Cài dependencies (mất 3-8 phút, tốn ~2GB disk)..."
 # pnpm 11 exit 1 khi có build script chưa khai trong allowBuilds. Từ #1234 mọi
 # gói đã khai (cloudflared/cpu-features/ssh2/opencli = false) nên cài sạch thoát 0;
@@ -112,7 +137,7 @@ log "Cài dependencies (mất 3-8 phút, tốn ~2GB disk)..."
 # Trừ lỗi bản vá (patches/, patchedDependencies): cây dựng tiếp mà thiếu vá thì
 # chạy được nhưng mang lỗi cũ — vd plugin đăng nhập xoá phiên Codex chết.
 pnpm_log="$(mktemp)"
-if PNPM_CONFIG_ENGINE_STRICT=true PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --prefer-offline 2>&1 | tee "$pnpm_log"; [ "${PIPESTATUS[0]}" -ne 0 ]; then
+if PNPM_CONFIG_ENGINE_STRICT=true PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 "${PNPM[@]}" install --prefer-offline 2>&1 | tee "$pnpm_log"; [ "${PIPESTATUS[0]}" -ne 0 ]; then
   if grep -q 'ERR_PNPM_UNSUPPORTED_ENGINE' "$pnpm_log"; then
     rm -f "$pnpm_log"
     fail "Node hoặc pnpm không phù hợp với tag đã chọn — xem phiên bản yêu cầu ở trên"
@@ -171,7 +196,7 @@ log "Build workspace (tsc -b + tsdown, mất 5-10 phút)..."
 # pnpm 11 chạy runDepsStatusCheck trước mỗi `pnpm run` → gọi lại pnpm install
 # → exit 1 nếu build scripts optional bị skip → block build. Tắt check qua
 # PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN env để build proceed.
-PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm run build || fail "build fail — xem log ở trên"
+PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 "${PNPM[@]}" run build || fail "build fail — xem log ở trên"
 
 if [ -x "$SRC/scripts/install-ahv-skin.sh" ]; then
   log "Cài skin AHV..."
