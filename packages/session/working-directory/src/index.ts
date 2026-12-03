@@ -84,7 +84,9 @@ export class WorkingDirectoryService extends Service {
       stateVersion: 1,
       stateSchema: directorySchema,
       init: header => header.cwd ?? null,
-      apply: (state, event) => event.type === 'working-directory/change' ? event.data.cwd : state,
+      apply: (state, event) => event.type === 'working-directory/change' || event.type === 'workspace-root/change'
+        ? event.data.cwd
+        : state,
       wire: { viewSchema: directorySchema, view: state => state },
     })
     ctx.systemPrompt.context({

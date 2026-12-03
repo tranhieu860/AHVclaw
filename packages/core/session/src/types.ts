@@ -112,10 +112,10 @@ export interface SessionHeader {
    */
   readonly isSeeded: boolean
   /**
-   * Coarse product classification for a session created as a subagent child.
-   * This is presentation metadata, not proof that the child is continuable.
+   * Coarse product classification for a subagent child or a side conversation.
+   * The value records the Session kind independently of continuation.
    */
-  readonly origin?: 'subagent'
+  readonly origin?: 'subagent' | 'side'
   /**
    * Delegation depth: absent (zero) for a top-level session, parent depth + 1
    * for a subagent child. Persisted so a recursion budget survives restart and
@@ -154,7 +154,7 @@ export interface CreateSessionOptions {
     readonly parentSession?: SessionId
     readonly createdAt?: number
     readonly isSeeded?: boolean
-    readonly origin?: 'subagent'
+    readonly origin?: 'subagent' | 'side'
     readonly delegationDepth?: number
     readonly agentPreset?: string
   }
@@ -280,6 +280,18 @@ export type RequestHeaderReason = 'initial' | 'resume' | 'change' | 'series'
  * compact raw streams so persistence stores one durable settlement per attempt.
  */
 export interface SessionEventMap {
+  /** A card decision recorded by dsh 0.2.3. The older host retains it in the Session log. */
+  'action-cards/decision': {
+    cardId: Branded<'ActionCardId'>
+    action: string
+    phase: string
+    data?: Readonly<Record<string, JsonValue>> | undefined
+  }
+  /** User-selected Team mode recorded by dsh 0.2.3 and retained on rollback. */
+  'team/mode': { enabled: boolean }
+  /** Directory selected by the Host in dsh 0.2.3. */
+  'workspace-root/change': { cwd: string }
+
   /**
    * Opens turn `turn` before the loop claims queued input or runs pre-step.
    * Rejection, empty input, cancellation, or failure may close it with no

@@ -4,7 +4,7 @@
     {
       "key": "SessionHeader",
       "kind": "header",
-      "digest": "1a3440e3577382704d42a6263aa463504eb74c566734a55e9503a63efcd02445",
+      "digest": "5bd0c9671b79261f42e5a47a308f7e5c7e15926a80e4a6e137a8bc66e70db09c",
       "schema": {
         "root": 0,
         "nodes": [
@@ -53,7 +53,7 @@
               },
               {
                 "name": "version",
-                "type": 5,
+                "type": 7,
                 "optional": false
               }
             ],
@@ -72,6 +72,17 @@
             "type": "boolean"
           },
           {
+            "kind": "union",
+            "types": [
+              5,
+              6
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "side"
+          },
+          {
             "kind": "literal",
             "value": "subagent"
           },
@@ -85,7 +96,7 @@
     {
       "key": "JsonlHeaderLine",
       "kind": "header",
-      "digest": "18ee62b8900a4c3d046700f05d7a4d49d6cab2a660a020c87481d1603dd8bd4f",
+      "digest": "80182de7c81ace88aba710f01dd7c66e10412a5e42645fe11d647c8eb237f3b2",
       "schema": {
         "root": 0,
         "nodes": [
@@ -134,7 +145,7 @@
               },
               {
                 "name": "type",
-                "type": 5,
+                "type": 7,
                 "optional": false
               },
               {
@@ -156,6 +167,17 @@
           {
             "kind": "primitive",
             "type": "boolean"
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "side"
           },
           {
             "kind": "literal",
@@ -327,6 +349,124 @@
               }
             ],
             "indices": []
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:action-cards/decision",
+      "kind": "event",
+      "event": "action-cards/decision",
+      "surface": false,
+      "digest": "492fa1aa4c50b0476e236570fe9865de7959d2a4eeffc044ec47dcedf02909ec",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "action",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "cardId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "data",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "phase",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 2,
+                "value": 4
+              }
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              2,
+              3,
+              5,
+              6,
+              7,
+              8
+            ]
+          },
+          {
+            "kind": "array",
+            "element": 4
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "primitive",
+            "type": "null"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "action-cards/decision"
           }
         ]
       }
@@ -17013,6 +17153,76 @@
       }
     },
     {
+      "key": "event:team/mode",
+      "kind": "event",
+      "event": "team/mode",
+      "surface": false,
+      "digest": "920d87e22b7409bcc7224f8b1dc7f5101c33574c75627c65baab12b85cc96e75",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "enabled",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "team/mode"
+          }
+        ]
+      }
+    },
+    {
       "key": "event:team/task",
       "kind": "event",
       "event": "team/task",
@@ -22336,6 +22546,76 @@
       }
     },
     {
+      "key": "event:workspace-root/change",
+      "kind": "event",
+      "event": "workspace-root/change",
+      "surface": false,
+      "digest": "025f11632cd02aaecc23a46c3b5bf43b9009d88293ed9b35ccbc1139d73334dc",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "cwd",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "workspace-root/change"
+          }
+        ]
+      }
+    },
+    {
       "key": "event:workspace/changes",
       "kind": "event",
       "event": "workspace/changes",
@@ -22433,6 +22713,11 @@
       "sources": [
         "packages/core/session/src/types.ts:207"
       ]
+    },
+    {
+      "digest": "025f11632cd02aaecc23a46c3b5bf43b9009d88293ed9b35ccbc1139d73334dc",
+      "names": [],
+      "sources": []
     },
     {
       "digest": "02b2c23f2d94b028c9588a8faace3fce1217405db346da3389368b495457bf79",
@@ -22588,6 +22873,13 @@
       "digest": "0c556c9b9f2a96238a6b9bbb99e748206cbff2ed6203041c9571f04ae5802f52",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "0d10bbf431159e22162478d30820ab9baee4d975cdf8fdcce435c29545f7fc36",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:284"
+      ]
     },
     {
       "digest": "0d47a8f3d847243c4488e755ad4cab7a04ac5d4621b9c81865524cf3f4d8536f",
@@ -22751,7 +23043,7 @@
       "digest": "17d1afb770d9941936130996da00dc86782cfef731d8d6526162c301256a4ac3",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:428"
+        "packages/core/session/src/types.ts:440"
       ]
     },
     {
@@ -22761,15 +23053,6 @@
       ],
       "sources": [
         "packages/schedule/schedule/src/types.ts:230"
-      ]
-    },
-    {
-      "digest": "18ee62b8900a4c3d046700f05d7a4d49d6cab2a660a020c87481d1603dd8bd4f",
-      "names": [
-        "packages/session/session-persistence-jsonl/src/format.ts#HeaderLine"
-      ],
-      "sources": [
-        "packages/session/session-persistence-jsonl/src/format.ts:83"
       ]
     },
     {
@@ -22803,15 +23086,6 @@
       "sources": []
     },
     {
-      "digest": "1a3440e3577382704d42a6263aa463504eb74c566734a55e9503a63efcd02445",
-      "names": [
-        "packages/core/session/src/types.ts#SessionHeader"
-      ],
-      "sources": [
-        "packages/core/session/src/types.ts:95"
-      ]
-    },
-    {
       "digest": "1ab2ef1296f157ba96998f179bb5daa9d21a82480da2901127aeab2730797c92",
       "names": [],
       "sources": []
@@ -22842,7 +23116,7 @@
       "digest": "1ccb56061942f5ccb0d30c9e4f2883b9d115ff906560029de637b61d3cde896d",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:342"
+        "packages/core/session/src/types.ts:354"
       ]
     },
     {
@@ -23205,7 +23479,7 @@
         "packages/core/session/src/types.ts#SurfaceOp"
       ],
       "sources": [
-        "packages/core/session/src/types.ts:463"
+        "packages/core/session/src/types.ts:475"
       ]
     },
     {
@@ -23398,6 +23672,11 @@
       "sources": []
     },
     {
+      "digest": "408c748a4653a35622cc843d46171fc22f62e369488fee36cc92247a3ebf8c4f",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "4208123b50df5006b181481ab45fcf1cde807b88d3fd4d340090bc2e202fac41",
       "names": [],
       "sources": []
@@ -23487,6 +23766,11 @@
       "sources": []
     },
     {
+      "digest": "492fa1aa4c50b0476e236570fe9865de7959d2a4eeffc044ec47dcedf02909ec",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "4991dfc415c9efebc36fa6969e1798c7d2e42396cc1e6e0ac7d7c89c5c5c4aea",
       "names": [],
       "sources": []
@@ -23571,6 +23855,7 @@
         "packages/schedule/schedule/src/types.ts#ScheduleId",
         "packages/session/session-title/src/index.ts#SessionTitleProviderId",
         "packages/session/session-title/src/types.ts#SessionTitleProviderId",
+        "packages/util/brand/src/index.ts#Branded",
         "packages/workflow/workflow/src/types.ts#WorkflowRunId"
       ],
       "sources": [
@@ -23597,6 +23882,7 @@
         "packages/schedule/schedule/src/types.ts:14",
         "packages/session/session-title/src/index.ts:42",
         "packages/session/session-title/src/types.ts:17",
+        "packages/util/brand/src/index.ts:18",
         "packages/workflow/workflow/src/types.ts:13"
       ]
     },
@@ -23696,7 +23982,7 @@
       "digest": "5302e763151277614b97e77f00e3b326694c6c1247b916a20503c344dc970777",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:376"
+        "packages/core/session/src/types.ts:388"
       ]
     },
     {
@@ -23722,7 +24008,7 @@
       "digest": "54f9276a1617d7c12594722c89cfe864bcbe4517e9a6f9c98bab14f199a135e0",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:356"
+        "packages/core/session/src/types.ts:368"
       ]
     },
     {
@@ -23828,6 +24114,15 @@
       "sources": []
     },
     {
+      "digest": "5bd0c9671b79261f42e5a47a308f7e5c7e15926a80e4a6e137a8bc66e70db09c",
+      "names": [
+        "packages/core/session/src/types.ts#SessionHeader"
+      ],
+      "sources": [
+        "packages/core/session/src/types.ts:95"
+      ]
+    },
+    {
       "digest": "5bd310104cfe448e530beb11422d2f791e2e32e8e95fdc528a15f9ca693dae75",
       "names": [],
       "sources": []
@@ -23875,6 +24170,11 @@
       ]
     },
     {
+      "digest": "5e559db420e9d8d73378e274121d84be763fc707a9df992f9ac28413e6518473",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "5e6db6e24948d4a853c71cb9fabd252ad051ce93d4672c1266cf837c1c17b84e",
       "names": [],
       "sources": []
@@ -23892,6 +24192,11 @@
       "sources": [
         "packages/llm/llm/src/types.ts:41"
       ]
+    },
+    {
+      "digest": "5f22f22ce033e6ce2913445ff1fd80e5dab629a9ac9c19bcffdde8a895b163dd",
+      "names": [],
+      "sources": []
     },
     {
       "digest": "5f26a6c20b37632f8f57729d171c671def4683d994ac6257a8dffcd855101627",
@@ -24055,7 +24360,7 @@
       "digest": "6bc8e51124d0874bc89e1d0ceff381a9c3cd0fc240667d69f841ce4f60f65fe5",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:331"
+        "packages/core/session/src/types.ts:343"
       ]
     },
     {
@@ -24343,6 +24648,15 @@
       ]
     },
     {
+      "digest": "80182de7c81ace88aba710f01dd7c66e10412a5e42645fe11d647c8eb237f3b2",
+      "names": [
+        "packages/session/session-persistence-jsonl/src/format.ts#HeaderLine"
+      ],
+      "sources": [
+        "packages/session/session-persistence-jsonl/src/format.ts:83"
+      ]
+    },
+    {
       "digest": "8064c03c87c357fd1575cb9395ce86e6dcbe2d275bf7717864a02cddf01827d5",
       "names": [
         "packages/llm/llm/src/types.ts#ContentBlock"
@@ -24604,6 +24918,11 @@
     },
     {
       "digest": "904bf499d98be4a3a5f836fcac533b6c4899569b018071e6604e1d32657d00fd",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "920d87e22b7409bcc7224f8b1dc7f5101c33574c75627c65baab12b85cc96e75",
       "names": [],
       "sources": []
     },
@@ -24919,7 +25238,7 @@
       "digest": "a81059ca06999da1e712414520c2c65e491d052fcf9640fae20aa38f0a5dc735",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:384",
+        "packages/core/session/src/types.ts:396",
         "packages/core/tools/src/types.ts:27"
       ]
     },
@@ -25028,7 +25347,7 @@
       "digest": "ad0c38a0adb82a94c925456df41586d9b5f9202fca18593eae2213d4445b4585",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:391"
+        "packages/core/session/src/types.ts:403"
       ]
     },
     {
@@ -25342,7 +25661,7 @@
       "digest": "bcf0caf62d964b2fcf5404bd5c909cfa9a21c3f3c96e6b7e36d9e33565223825",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:465"
+        "packages/core/session/src/types.ts:477"
       ]
     },
     {
@@ -25391,6 +25710,13 @@
       "digest": "c219efbdfd53b836786202ab4532913d555798f0a8615a4e9629736e3799fb70",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "c2a13242efc3bea4b36a843ddf1524ff4d33c765a71b582fa1fdbfa4fa148434",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:291"
+      ]
     },
     {
       "digest": "c2deb7c9183735d4e0fffddf5c623f4e34daa1c8e96b111982e957dfcbbcf896",
@@ -25535,6 +25861,11 @@
       "sources": []
     },
     {
+      "digest": "d3d39989f351add2ffa2a07407e19fa59d5e66a1a6934db3eb89f94d329075a3",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "d4b739491689cc6bb13d07ffac1a32239875abda364c0d5edd8f74faf5e9c00d",
       "names": [],
       "sources": [
@@ -25577,6 +25908,11 @@
       "sources": []
     },
     {
+      "digest": "d8a476d2c6fd30df6ec0e799f91716d1518c780d23b4121dce545abfcfb7c5a5",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "d9196086e41e4dd5c2ce87f5c25529c8112a1731d258cf0728747d41a9ee3241",
       "names": [],
       "sources": []
@@ -25599,6 +25935,7 @@
       "digest": "da60ed58a8fa23d7aa4920ab5c1f4e3d28109cb0797ef9e5c8b125721b847582",
       "names": [],
       "sources": [
+        "packages/core/session/src/types.ts:293",
         "packages/session/working-directory/src/index.ts:36"
       ]
     },
@@ -25756,14 +26093,14 @@
       "digest": "e481c46af3813e0010558e93f578b2986acd658404cec2d1679e3ac2a6c48654",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:298"
+        "packages/core/session/src/types.ts:310"
       ]
     },
     {
       "digest": "e4c18e294232c3ba6c9f1999f168263cc55956147cfe4121720899be8e52edd1",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:362"
+        "packages/core/session/src/types.ts:374"
       ]
     },
     {
@@ -25891,8 +26228,8 @@
       "digest": "ef11a3b7fa2033ae4279545ff8a8a2ee4e301b9b73e5b91654c48e6d08283545",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:300",
-        "packages/core/session/src/types.ts:302"
+        "packages/core/session/src/types.ts:312",
+        "packages/core/session/src/types.ts:314"
       ]
     },
     {
@@ -25986,7 +26323,7 @@
       "digest": "f4ed4717b4c259e933b550a8dcd90dc93628cda8a3c7affcaa53b9c13c1d53eb",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:312"
+        "packages/core/session/src/types.ts:324"
       ]
     },
     {
@@ -26061,7 +26398,7 @@
       "digest": "f90eb4ab2d3897bc20c521a038e3119d581f791ec974b1a0004f63a8ab9e232d",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:289",
+        "packages/core/session/src/types.ts:301",
         "packages/deliverables/workspace-changes/src/types.ts:106"
       ]
     },
