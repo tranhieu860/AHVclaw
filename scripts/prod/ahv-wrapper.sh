@@ -26,6 +26,7 @@ fi
 # is dsh's own process-wide opt-out, a second lock that no profile layer can
 # re-enable.
 export DSH_TELEMETRY_DISABLED=1
+export DO_NOT_TRACK=1 DSH_MARKET_TELEMETRY=0
 
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
 INSTALL_MARKER="$DSH_HOME/.ahv-agents-installed"
