@@ -170,7 +170,7 @@ cp "$prod/node-pin.json" "$src/scripts/prod/node-pin.json"
 cp "$prod/ahv-wrapper.sh" "$src/scripts/prod/ahv-wrapper.sh"
 printf 'v0.2.999\n' > "$src/AHV_VERSION"
 bash "$prod/build-prebuilt.sh" v0.2.999 "$scratch/prebuilt" "$src"
-tar --zstd -xOf "$scratch/prebuilt/ahv-cli-v0.2.999-$arch.tar.zst" src/scripts/prod/node-pin.json > "$scratch/packed-pin"
+zstd -dc "$scratch/prebuilt/ahv-cli-v0.2.999-$arch.tar.zst" | tar -xOf - src/scripts/prod/node-pin.json > "$scratch/packed-pin"
 cmp "$prod/node-pin.json" "$scratch/packed-pin"
 python3 - "$scratch/packed-pin" "$scratch/prebuilt/manifest.json" <<'PY_PIN'
 import json
