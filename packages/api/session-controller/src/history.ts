@@ -428,7 +428,9 @@ function paginate(
 
 /** Translate current logical Session metadata to the browser wire. */
 function wireHeader(header: SessionHeader): SessionWireHeader {
-  return { ...header }
+  const { origin, ...fields } = header
+  // Keep the side marker in persistence while preserving the rc.3 wire schema.
+  return origin === 'subagent' ? { ...fields, origin } : fields
 }
 
 function entryFor(event: SessionEvent): SessionEventEntry {

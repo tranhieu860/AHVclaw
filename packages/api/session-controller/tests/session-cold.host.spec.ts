@@ -181,6 +181,7 @@ describe('sessions.list cold merge', () => {
       header('cached-blank', 100),
       header('cached-conversation', 200),
       header('uncached', 300, { parentSession: sid('session-parent'), origin: 'subagent' }),
+      header('side-cold', 350, { parentSession: sid('session-parent'), origin: 'side' }),
       header('seeded-cold', 450, { isSeeded: true }),
       { version: SESSION_FORMAT_VERSION, id: sid('missing-cwd'), createdAt: 800, isSeeded: false },
     ]
@@ -224,6 +225,8 @@ describe('sessions.list cold merge', () => {
       parentSessionId: 'session-parent',
       origin: 'subagent',
     })
+    expect(byId['side-cold']).toMatchObject({ parentSessionId: 'session-parent' })
+    expect(byId['side-cold']).not.toHaveProperty('origin')
     expect(byId['missing-cwd']).toBeUndefined()
     // A cold seeded header reads the cache by header alone, like any other
     // cold row: the cache binds the lifecycle, and a listing never seeds a fold.

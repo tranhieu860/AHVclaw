@@ -102,9 +102,9 @@ function pageEvents(page: SessionPage): SessionWireEvent[] {
 }
 
 describe('Session history raw journal', () => {
-  it('opens an empty opted-in Assistant baseline before any live attempt exists', async () => {
+  it.each([undefined, 'side'] as const)('opens an empty Assistant baseline for origin %s', async (origin) => {
     const { ctx } = await harness()
-    const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace', ...origin === undefined ? {} : { origin } } })
     const history = new SessionHistoryController(ctx, (observation) => { observation[Symbol.dispose]() })
     const abort = new AbortController()
     const iterator = history.follow({
@@ -112,10 +112,12 @@ describe('Session history raw journal', () => {
       assistantStream: true,
     }, abort.signal)[Symbol.asyncIterator]()
 
-    await expect(iterator.next()).resolves.toMatchObject({
+    const opening = await iterator.next()
+    expect(opening).toMatchObject({
       done: false,
       value: { type: 'snapshot', assistantStream: { revision: 0 } },
     })
+    expect(opening.value).not.toHaveProperty('header.origin')
     abort.abort()
     await iterator.next()
     await ctx.fiber.dispose()

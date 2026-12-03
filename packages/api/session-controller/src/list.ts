@@ -357,7 +357,7 @@ function listFields(header: SessionHeader): {
 } {
   return {
     ...(header.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
-    ...(header.origin === undefined ? {} : { origin: header.origin }),
+    ...(header.origin === 'subagent' ? { origin: header.origin } : {}),
     ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
   }
 }

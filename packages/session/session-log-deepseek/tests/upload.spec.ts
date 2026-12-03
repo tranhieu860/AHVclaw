@@ -410,7 +410,7 @@ describe('incremental DeepSeek session-log upload', () => {
     expect(prepared.fields.dsh_session_log?.events).toEqual(session.snapshotEvents())
   })
 
-  it('translates logical brands and isSeeded into the raw upload DTO', async () => {
+  it.each(['subagent', 'side'] as const)('translates logical brands and isSeeded into the raw upload DTO for %s', async (origin) => {
     const firstMessage = createUserMessage({
       content: [{ type: 'text', text: 'first' }],
       source: { kind: 'user' },
@@ -443,7 +443,7 @@ describe('incremental DeepSeek session-log upload', () => {
         cwd: '/wire-workspace',
         parentSession: SessionId('wire-parent'),
         isSeeded: true,
-        origin: 'subagent',
+        origin,
         delegationDepth: 1,
         agentPreset: 'minimal',
       },
@@ -459,11 +459,12 @@ describe('incremental DeepSeek session-log upload', () => {
       cwd: '/wire-workspace',
       parentSession: 'wire-parent',
       seedLength: seed.length,
-      origin: 'subagent',
       delegationDepth: 1,
       agentPreset: 'minimal',
     })
     expect(wire.session).not.toHaveProperty('isSeeded')
+    if (origin === 'subagent') expect(wire.session).toHaveProperty('origin', origin)
+    else expect(wire.session).not.toHaveProperty('origin')
     expect(typeof wire.afterSeq).toBe('number')
     expect(typeof wire.throughSeq).toBe('number')
     expect(Array.isArray(wire.events)).toBe(true)

@@ -72,7 +72,7 @@ function wireHeader(session: Session): DeepSeekSessionLogWireHeader {
     ...header.cwd === undefined ? {} : { cwd: header.cwd },
     ...header.parentSession === undefined ? {} : { parentSession: String(header.parentSession) },
     ...header.isSeeded ? { seedLength: Number(session.inheritedEventCount) } : {},
-    ...header.origin === undefined ? {} : { origin: header.origin },
+    ...header.origin === 'subagent' ? { origin: header.origin } : {},
     ...header.delegationDepth === undefined ? {} : { delegationDepth: header.delegationDepth },
     ...header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset },
   }
