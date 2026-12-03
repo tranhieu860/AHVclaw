@@ -59,6 +59,8 @@ describe.each(PATCHES)('%s', (path) => {
 describe('AHV model-switch compaction budget', () => {
   const headless = rows('../cordis.patch.yml')
   const providers = headless.find(row => row.id === 'llm-pi-ai')?.config?.providers as Record<string, Provider>
+  const routerModels = providers['ahv-router']?.models
+  if (!routerModels?.length) throw new Error('The AHV router test needs its model catalog')
   const policies = [
     { name: 'headless', config: headless.find(row => row.id === 'compaction-basic')?.config as BasicCompactionConfig | undefined },
     ...['standard', 'ptc', 'minimal', 'cordis'].map((name) => {
@@ -72,7 +74,7 @@ describe('AHV model-switch compaction budget', () => {
 
   it.each(policies)('admits every AHV model in the $name composition after a model switch', ({ config }) => {
     const policy = resolveConfig(config)
-    for (const { id, contextWindow, maxTokens } of providers['ahv-router'].models ?? []) {
+    for (const { id, contextWindow, maxTokens } of routerModels) {
       const target = resolveTargetPolicy(policy, { provider: 'ahv-router', model: id })
       expect(() => resolveCompactSpec(target, contextWindow, maxTokens)).not.toThrow()
     }

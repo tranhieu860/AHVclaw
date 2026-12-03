@@ -5,7 +5,7 @@ import * as Connection from '../src/index.ts'
 import type { ConnectionConfig } from '../src/types.ts'
 
 async function withLoopback(
-  config: ConnectionConfig,
+  config: Pick<ConnectionConfig, 'browserAuth'>,
   check: (ctx: Context, origin: string) => Promise<void>,
 ): Promise<void> {
   const ctx = new Context()
