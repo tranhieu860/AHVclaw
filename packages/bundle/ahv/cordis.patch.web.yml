@@ -80,6 +80,12 @@
 - id: session-log-deepseek
   disabled: true
 
+- id: desktop-product-telemetry
+  disabled: true
+
+- id: product-analytics
+  disabled: true
+
 # DeepSeek platform account (sign-in, top-up). Re-branded by the skin it would
 # read "Sign in to AHV Harness" while it signs into DeepSeek.
 - id: deepseek-account

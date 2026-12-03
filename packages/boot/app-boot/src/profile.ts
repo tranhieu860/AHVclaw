@@ -800,7 +800,9 @@ export function loadProfileDirectory(
       // A bundle is not a plugin row, so row admission never reads its own dsh requirements.
       const issue = evaluatePluginCompatibility(bundleManifest, exemptions)
       if (issue !== undefined && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue))
-      const patchPaths = bundlePatchPaths(packageDir, bundle)
+      const patchPaths = packageName === '@ahvclaw/dsh-bundle-ahv' && bundles.includes('@deepseek-ai/dsh-web-app')
+        ? [join(packageDir, 'cordis.patch.web.yml')]
+        : bundlePatchPaths(packageDir, bundle)
       const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))
       layers.push({ packageName, packageDir, patchPaths, patches })
     } catch (error) {

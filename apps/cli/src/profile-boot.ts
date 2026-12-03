@@ -304,6 +304,13 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     const composed = await composeProfile(
       options.profile, options.patchFiles, options.fromDefaultProfile, options.resolvedProfile,
     )
+    // The package bin can launch the AHV bundle without the shell wrapper.
+    // Apply the same opt-outs before the Market and telemetry rows mount.
+    if (composed.profile.layers.some(layer => layer.packageName === '@ahvclaw/dsh-bundle-ahv')) {
+      process.env.DSH_TELEMETRY_DISABLED = '1'
+      process.env.DO_NOT_TRACK = '1'
+      process.env.DSH_MARKET_TELEMETRY = '0'
+    }
     const appReady = createAppReady()
     const shutdown = createProcessShutdown(dispose)
     const signalShutdown = new AbortController()
