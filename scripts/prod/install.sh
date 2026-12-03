@@ -48,67 +48,152 @@ log "Kiểm tra prerequisites..."
 
 command -v git >/dev/null 2>&1 || fail "Cần \`git\`. Cài: apt install git / brew install git"
 
-if ! command -v node >/dev/null 2>&1; then
-  fail "Cần Node.js. Với lõi hiện tại, cài Node 24 mới nhất qua nvm:
-    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-    exec \$SHELL -l && nvm install 24"
-fi
-
 mkdir -p "$AHV_HOME"
+source_stage=""
+node_stage=""
+cleanup() {
+  if [ -n "$source_stage" ]; then rm -rf -- "$source_stage"; fi
+  if [ -n "$node_stage" ]; then
+    rm -rf -- "$node_stage"
+    rmdir -- "$node_root" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 
 if [ -d "$SRC/.git" ]; then
-  log "Đã có source tại $SRC — pull latest..."
+  log "Đã có source tại $SRC — kiểm tra bản đích..."
   cd "$SRC"
-  # `pnpm install` rewrites pnpm-lock.yaml, so a previous install leaves the
-  # tree dirty and every later install would skip its own upgrade. Restore just
-  # that file; anything else dirty is a real local edit.
+  # Fetching a re-cut tag must not change the active checkout.
+  git fetch origin --tags --force
+  target="$(git rev-parse --verify "refs/remotes/origin/$AHV_BRANCH^{commit}" 2>/dev/null \
+    || git rev-parse --verify "$AHV_BRANCH^{commit}")"
+else
+  log "Clone $AHV_REPO_URL → $SRC (khoảng 100MB)..."
+  source_stage="$(mktemp -d "$AHV_HOME/.src.XXXXXXXX")"
+  git clone --no-checkout --branch "$AHV_BRANCH" --depth 1 "$AHV_REPO_URL" "$source_stage"
+  cd "$source_stage"
+  target="$(git rev-parse HEAD)"
+fi
+
+cli_manifest="$(git show "$target:apps/cli/package.json")"
+root_manifest="$(git show "$target:package.json")"
+check_node() {
+  local runtime="$1" expected="$2" npm_path
+  npm_path="$(command -v npm || true)"
+  if [ -x "${runtime%/*}/npm" ]; then npm_path="${runtime%/*}/npm"; fi
+  # The selected Node's npm carries semver even before workspace install.
+  "$runtime" -e '
+    const [expected, npm, ...manifests] = process.argv.slice(1)
+    if (expected && process.versions.node !== expected) {
+      throw new Error(`Node riêng cần v${expected}, nhận ${process.version}.`)
+    }
+    const { createRequire } = require("node:module")
+    const { realpathSync } = require("node:fs")
+    let semver
+    try {
+      semver = require("semver")
+    } catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error
+      if (!npm) throw new Error("Cần npm đi kèm Node.js để kiểm engines.node.")
+      semver = createRequire(realpathSync(npm))("semver")
+    }
+    const ranges = new Set(manifests.map(text => JSON.parse(text).engines?.node))
+    ranges.delete(undefined)
+    for (const range of ranges) {
+      if (typeof range !== "string" || !range.trim() || !semver.validRange(range)) {
+        throw new Error("engines.node không hợp lệ ở bản đã chọn.")
+      }
+      if (!semver.satisfies(process.versions.node, range)) {
+        throw new Error(`Node.js ${process.version} không thỏa engines.node ${range}.`)
+      }
+    }
+  ' "$expected" "$npm_path" "$cli_manifest" "$root_manifest"
+}
+
+node_pin=""
+if git cat-file -e "$target:scripts/prod/node-pin.json"; then
+  node_pin="$(git show "$target:scripts/prod/node-pin.json")"
+  version="$(python3 -c '
+import json, re, sys
+version = json.load(sys.stdin)["version"]
+if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    sys.exit(1)
+print(version)
+' <<< "$node_pin")" || fail "node-pin.json không hợp lệ ở bản đã chọn"
+  node_root="$HOME/.ahv/node"
+  node_dest="$node_root/v$version"
+fi
+
+system_node="$(command -v node || true)"
+if [ -n "$node_pin" ] && [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then
+  export PATH="$node_dest/bin:$PATH"
+elif [ -z "$system_node" ] || ! check_node "$system_node" ""; then
+  [ -n "$node_pin" ] || fail "Node trên PATH không đáp ứng bản đã chọn và bản này thiếu node-pin.json"
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) platform=linux-x64 ;;
+    Linux:aarch64|Linux:arm64) platform=linux-arm64 ;;
+    *) fail "Không có Node riêng cho nền tảng $(uname -sm)" ;;
+  esac
+  filename="node-v$version-$platform.tar.xz"
+  sha="$(python3 -c '
+import json, re, sys
+entry = json.load(sys.stdin)["files"][sys.argv[1]]
+sha = entry["sha256"]
+if entry["file"] != sys.argv[2] or not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
+    sys.exit(1)
+print(sha)
+' "$platform" "$filename" <<< "$node_pin")" || fail "Pin tải Node riêng không hợp lệ cho $platform"
+
+  # Stage alongside the final directory so publication uses a single rename.
+  mkdir -p "$node_root"
+  node_stage="$(mktemp -d "$node_root/.node.XXXXXXXX")"
+  log "Tải Node riêng v$version..."
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 2 \
+    -o "$node_stage/$filename" "https://nodejs.org/dist/v$version/$filename" \
+    || fail "Tải Node riêng v$version thất bại"
+  printf '%s  %s\n' "$sha" "$node_stage/$filename" | sha256sum --check --status \
+    || fail "SHA-256 của Node riêng v$version không khớp node-pin.json"
+  mkdir "$node_stage/runtime"
+  tar -xJf "$node_stage/$filename" -C "$node_stage/runtime" --strip-components=1 \
+    || fail "Không giải nén được Node riêng v$version"
+  check_node "$node_stage/runtime/bin/node" "$version" || fail "Node riêng tải về không dùng được"
+
+  # Competing installs can reuse a verified Node published while they downloaded.
+  (
+    flock -x 9
+    if [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then exit 0; fi
+    if [ -e "$node_dest" ] || [ -L "$node_dest" ]; then
+      mv -T -- "$node_dest" "$node_stage/previous"
+    fi
+    if ! mv -T -- "$node_stage/runtime" "$node_dest"; then
+      if [ -e "$node_stage/previous" ] || [ -L "$node_stage/previous" ]; then
+        mv -T -- "$node_stage/previous" "$node_dest"
+      fi
+      exit 1
+    fi
+  ) 9<"$node_root" || fail "Không đặt được Node riêng tại $node_dest"
+  rm -rf -- "$node_stage"
+  node_stage=""
+  export PATH="$node_dest/bin:$PATH"
+fi
+
+if [ -n "$source_stage" ]; then
+  git restore --source="$target" --staged --worktree -- .
+  mv -T -- "$source_stage" "$SRC" || fail "Không đặt được source tại $SRC"
+  source_stage=""
+  cd "$SRC"
+else
+  # A previous pnpm install may have updated only the lockfile.
   git checkout -- pnpm-lock.yaml 2>/dev/null || true
   if ! git diff --quiet || ! git diff --cached --quiet; then
     git status --short >&2
-    fail "Source có thay đổi chưa commit tại $SRC. Chạy 'git -C $SRC stash' rồi cài lại. Dừng ở đây thay vì cài đè bản cũ và báo thành công."
+    fail "Source có thay đổi chưa commit tại $SRC. Chạy 'git -C $SRC stash' rồi cài lại."
   fi
-  # --force: a tag that was rolled back and re-cut (the release pipeline does
-  # exactly that when a smoke test fails) would otherwise be refused forever
-  # with "would clobber existing tag", wedging every later install on this
-  # clone. The wrapper's `ahv update` already fetches this way.
-  git fetch origin --tags --force
   git checkout "$AHV_BRANCH"
-  # A tag is not a branch: pulling one fails, and there is nothing to pull.
   if git show-ref --verify --quiet "refs/heads/$AHV_BRANCH"; then
-    git pull --ff-only origin "$AHV_BRANCH"
+    git merge --ff-only "$target"
   fi
-else
-  log "Clone $AHV_REPO_URL → $SRC (khoảng 100MB)..."
-  git clone --branch "$AHV_BRANCH" --depth 1 "$AHV_REPO_URL" "$SRC"
-  cd "$SRC"
 fi
-
-# A cold install has no workspace dependencies yet. Node's npm installation
-# carries semver, so the check can run before starting the selected pnpm.
-node -e '
-  const { createRequire } = require("node:module")
-  const { realpathSync } = require("node:fs")
-  let semver
-  try {
-    semver = require("semver")
-  } catch (error) {
-    if (error.code !== "MODULE_NOT_FOUND") throw error
-    const npm = process.argv[1]
-    if (!npm) throw new Error("Cần npm đi kèm Node.js để kiểm engines.node khi cài sạch.")
-    semver = createRequire(realpathSync(npm))("semver")
-  }
-  const manifests = [require("./apps/cli/package.json"), require("./package.json")]
-  const ranges = new Set(manifests.map(manifest => manifest.engines?.node))
-  ranges.delete(undefined)
-  for (const range of ranges) {
-    if (typeof range !== "string" || !range.trim() || !semver.validRange(range)) {
-      throw new Error("engines.node không hợp lệ ở bản đã chọn.")
-    }
-    if (!semver.satisfies(process.versions.node, range)) {
-      throw new Error(`Node.js ${process.version} không thỏa engines.node ${range}.`)
-    }
-  }
-' "$(command -v npm || true)" || fail "Kiểm tra Node của bản đã chọn thất bại. Nâng cấp: nvm install 24 && nvm use 24"
 
 PACKAGE_MANAGER="$(node -p 'require("./package.json").packageManager || ""')"
 case "$PACKAGE_MANAGER" in
@@ -118,9 +203,6 @@ esac
 PNPM=(pnpm)
 if command -v corepack >/dev/null 2>&1; then
   PNPM=(corepack pnpm)
-  if ! command -v pnpm >/dev/null 2>&1; then
-    corepack enable pnpm 2>/dev/null || fail "corepack enable fail — cài $PACKAGE_MANAGER: npm i -g $PACKAGE_MANAGER"
-  fi
 fi
 PNPM_VERSION="$("${PNPM[@]}" --version)" || fail "Cần $PACKAGE_MANAGER. Cài: npm i -g $PACKAGE_MANAGER"
 wanted_pnpm="${PACKAGE_MANAGER#pnpm@}"

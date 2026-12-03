@@ -45,7 +45,7 @@ run_install() {
 if run_install rejected; then echo 'FAIL: unsupported install accepted' >&2; exit 1; fi
 cat "$scratch/rejected.log"
 grep -F '>=999.0.0' "$scratch/rejected.log"
-grep -F 'nvm install 24' "$scratch/rejected.log"
+grep -F 'thiếu node-pin.json' "$scratch/rejected.log"
 test ! -e "$CALLS"
 echo 'PASS: selected manifest rejects Node before pnpm starts'
 

@@ -21,6 +21,59 @@ fi
 
 [ -f "$HOME/.ahv/env" ] && . "$HOME/.ahv/env"
 
+# Read the installed or fetched pin without bootstrapping Node from PATH.
+node_pin_version() {
+  python3 -c '
+import json, re, sys
+version = json.load(sys.stdin)["version"]
+if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    sys.exit(1)
+print(version)
+'
+}
+
+check_node() {
+  local runtime="$1" expected="$2"
+  shift 2
+  "$runtime" -e '
+    const [expected, ...manifests] = process.argv.slice(1)
+    if (expected && process.versions.node !== expected) {
+      console.error(`ahv: Node riêng cần v${expected}, hiện có ${process.version}.`)
+      process.exit(1)
+    }
+    const { satisfies, validRange } = require("semver")
+    const ranges = new Set(manifests.map(text => JSON.parse(text).engines?.node))
+    ranges.delete(undefined)
+    for (const range of ranges) {
+      if (typeof range !== "string" || !range.trim() || !validRange(range)) {
+        console.error("ahv: engines.node không hợp lệ.")
+        process.exit(1)
+      }
+      if (!satisfies(process.versions.node, range)) {
+        console.error(`ahv: bản CLI cần Node.js ${range}, hiện có ${process.version}.`)
+        process.exit(1)
+      }
+    }
+  ' "$expected" "$@"
+}
+
+cd "$FORK"
+NODE=node
+pin="$FORK/scripts/prod/node-pin.json"
+if [ -f "$pin" ]; then
+  if version="$(node_pin_version < "$pin" 2>/dev/null)"; then
+    candidate="$HOME/.ahv/node/v$version/bin/node"
+    if [ -x "$candidate" ] && check_node "$candidate" "$version" \
+      "$(cat apps/cli/package.json)" "$(cat package.json)" >/dev/null 2>&1; then
+      NODE="$candidate"
+    else
+      echo "ahv: Node riêng v$version không dùng được tại $candidate, thử Node trên PATH." >&2
+    fi
+  else
+    echo "ahv: pin Node không hợp lệ tại $pin, thử Node trên PATH." >&2
+  fi
+fi
+
 # dsh 0.2 uploads the session-log prefix to DeepSeek's collector when a user
 # leaves feedback. The AHV bundle disables those rows; any non-empty value here
 # is dsh's own process-wide opt-out, a second lock that no profile layer can
@@ -41,7 +94,7 @@ print_banner() {
   local model="${AHV_MODEL:-AHV-Holding}"
   case "$model" in ahv-qwen38|ahv-router/ahv-qwen38) model=AHV-Holding ;; esac
   local version
-  version=$(node -p "require('$FORK/apps/cli/package.json').version" 2>/dev/null || echo "?")
+  version=$("$NODE" -p "require('$FORK/apps/cli/package.json').version" 2>/dev/null || echo "?")
   cat >&2 <<EOF
 
 ${C1}   █████╗ ██╗  ██╗██╗   ██╗${RESET}
@@ -52,8 +105,6 @@ ${C2}  ██║  ██║██║  ██║ ╚████╔╝ ${RESET}  
 ${C2}  ╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ${RESET}
 EOF
 }
-
-cd "$FORK"
 
 # Derived from where this wrapper actually is, not substituted at install time.
 # Two different installers write this file — ahvclaw.com/install.sh and the bot
@@ -114,7 +165,7 @@ grant_shipped_plugins() {
   [ -f "$fork/scripts/prod/ahv-plugin-grants.mjs" ] || return 0
   local provider="" model="" effort=""
   { IFS= read -r provider; IFS= read -r model; IFS= read -r effort; } < <(
-    node "$fork/scripts/prod/ahv-plugin-grants.mjs" --print-default-model "$fork" "${DSH_HOME:-$HOME/.dsh}" "$@" || true
+    "$NODE" "$fork/scripts/prod/ahv-plugin-grants.mjs" --print-default-model "$fork" "${DSH_HOME:-$HOME/.dsh}" "$@" || true
   )
   if [ -n "$provider" ] && [ -n "$model" ]; then
     export AHV_DEFAULT_PROVIDER="$provider" AHV_DEFAULT_MODEL="$model" AHV_DEFAULT_REASONING="$effort"
@@ -144,18 +195,18 @@ AHV_BOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/ahv-bot.mjs"
 case "${1:-}" in
   auth|login|doctor|sessions|models|version|run)
     grant_shipped_plugins "$FORK" headless
-    exec node "$AHV_BOT" "$@"
+    exec "$NODE" "$AHV_BOT" "$@"
     ;;
   web)
     shift
     grant_shipped_plugins "$FORK" web
     AHV_WEB_AUTH="$(web_auth_mode "$@")"
     export AHV_WEB_AUTH
-    exec node --import tsx/esm "$BIN" --profile web --patch "$PATCH_WEB" "$@"
+    exec "$NODE" --import tsx/esm "$BIN" --profile web --patch "$PATCH_WEB" "$@"
     ;;
   plugin)
     grant_shipped_plugins "$FORK" headless web
-    exec node --import tsx/esm "$BIN" "$@"
+    exec "$NODE" --import tsx/esm "$BIN" "$@"
     ;;
   update)
     branch="$(git symbolic-ref --quiet --short HEAD)" || {
@@ -181,21 +232,31 @@ case "${1:-}" in
     # (including via git pull) could select a different, unchecked commit.
     cli_manifest="$(git show "$target:apps/cli/package.json")"
     root_manifest="$(git show "$target:package.json")"
-    node -e '
-      const { satisfies, validRange } = require("semver")
-      const ranges = new Set(process.argv.slice(1).map(text => JSON.parse(text).engines?.node))
-      ranges.delete(undefined)
-      for (const range of ranges) {
-        if (typeof range !== "string" || !range.trim() || !validRange(range)) {
-          console.error("ahv update: engines.node không hợp lệ ở bản đích.")
-          process.exit(1)
-        }
-        if (!satisfies(process.versions.node, range)) {
-          console.error(`ahv update: bản đích cần Node.js ${range}, hiện có ${process.version}. Cập nhật Node rồi chạy lại.`)
-          process.exit(1)
-        }
+    update_node="$NODE"
+    target_version=""
+    if git cat-file -e "$target:scripts/prod/node-pin.json"; then
+      target_version="$(git show "$target:scripts/prod/node-pin.json" | node_pin_version)" || {
+        echo "ahv update: pin Node không hợp lệ ở bản đích." >&2
+        exit 1
       }
-    ' "$cli_manifest" "$root_manifest"
+      update_node="$HOME/.ahv/node/v$target_version/bin/node"
+      if [ ! -x "$update_node" ]; then
+        echo "ahv update: thiếu Node riêng v$target_version tại $update_node, giữ bản đang chạy. Dùng install.sh để cấp Node." >&2
+        exit 1
+      fi
+    fi
+    if ! check_node "$update_node" "$target_version" "$cli_manifest" "$root_manifest"; then
+      echo "ahv update: Node của bản đích không dùng được, giữ bản đang chạy." >&2
+      exit 1
+    fi
+    build_path="$PATH"
+    build_pnpm=(pnpm)
+    if [ "$update_node" != node ]; then
+      build_path="${update_node%/*}:$PATH"
+      if [ -x "${update_node%/*}/corepack" ]; then
+        build_pnpm=("${update_node%/*}/corepack" pnpm)
+      fi
+    fi
     # `pnpm install` rewrites pnpm-lock.yaml on every install, so without this
     # restore the very first update would find the tree dirty and refuse — for
     # good.
@@ -212,14 +273,14 @@ case "${1:-}" in
     # Non-zero is tolerated (optional build scripts), except a patch from
     # patches/ that did not apply: that tree would run without the fix.
     pnpm_log="$(mktemp)"
-    (cd "$FORK" && PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --prefer-offline 2>&1 | tee "$pnpm_log") || true
-    if grep -qE 'ERR_PNPM_(PATCH_FAILED|UNUSED_PATCH|INVALID_PATCH|PATCH_NOT_FOUND)' "$pnpm_log"; then
+    env PATH="$build_path" PNPM_CONFIG_ENGINE_STRICT=true PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 "${build_pnpm[@]}" install --prefer-offline 2>&1 | tee "$pnpm_log" || true
+    if grep -qE 'ERR_PNPM_(UNSUPPORTED_ENGINE|PATCH_FAILED|UNUSED_PATCH|INVALID_PATCH|PATCH_NOT_FOUND)' "$pnpm_log"; then
       rm -f "$pnpm_log"
-      echo "ahv update: bản vá trong patches/ không áp được — dừng, không dựng cây thiếu vá." >&2
+      echo "ahv update: pnpm từ chối engines hoặc không áp được bản vá, dừng dựng." >&2
       exit 1
     fi
     rm -f "$pnpm_log"
-    (cd "$FORK" && PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm run build)
+    env PATH="$build_path" PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 "${build_pnpm[@]}" run build
     [ -x "$FORK/scripts/install-ahv-skin.sh" ] && bash "$FORK/scripts/install-ahv-skin.sh" || true
     # Bake version vào $FORK/AHV_VERSION (2 dòng: tag, short SHA) để
     # wrapper --version không lệ thuộc git command runtime.
@@ -270,12 +331,12 @@ case "${1:-}" in
     [ -z "$AHV_SHA" ] && AHV_SHA=$(git -C "$FORK" rev-parse --short HEAD 2>/dev/null)
     [ -z "$AHV_TAG" ] && AHV_TAG="unknown"
     [ -z "$AHV_SHA" ] && AHV_SHA="unknown"
-    DSH_VER=$(node -p "require('$FORK/apps/cli/package.json').version" 2>/dev/null || echo unknown)
+    DSH_VER=$("$NODE" -p "require('$FORK/apps/cli/package.json').version" 2>/dev/null || echo unknown)
     echo "ahv $AHV_TAG (commit $AHV_SHA, dsh $DSH_VER)"
     exit 0
     ;;
   --help|-h|--dump-config|--dump-default-config)
-    exec node --import tsx/esm "$BIN" "$@"
+    exec "$NODE" --import tsx/esm "$BIN" "$@"
     ;;
   '')
     print_banner
@@ -296,6 +357,6 @@ HINT
     ;;
   *)
     grant_shipped_plugins "$FORK" headless
-    exec node --import tsx/esm "$BIN" --profile headless --patch "$PATCH" "$@"
+    exec "$NODE" --import tsx/esm "$BIN" --profile headless --patch "$PATCH" "$@"
     ;;
 esac

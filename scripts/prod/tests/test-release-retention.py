@@ -526,7 +526,7 @@ cat > "$AHV_HOME/bin/ahv" <<'CLI'
 #!/bin/sh
 case "$1" in
   --version) echo 'ahv v0.2.101';;
-  doctor) echo '{"ok":true,"error_count":0}';;
+  doctor) echo '{"ok":true,"error_count":0,"checks":[{"name":"node","ok":true}]}';;
   login) echo '{"providers":{"claude":{}}}';;
   *) exit 1;;
 esac

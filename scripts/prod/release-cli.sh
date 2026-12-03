@@ -142,7 +142,8 @@ doctor="$(run_as env "${BUILD_ENV[@]}" NO_COLOR=1 timeout 120 "$smoke" doctor 2>
 python3 - "$doctor" <<'PY' || { rollback; fail "smoke: doctor not ok"; }
 import json, sys
 d = json.loads(sys.argv[1])
-assert d.get("ok") is True and int(d.get("error_count", 1)) == 0, d
+node = next((check for check in d.get("checks", []) if check.get("name") == "node"), {})
+assert d.get("ok") is True and node.get("ok") is True, d
 PY
 # A real run, the way the bot calls it: v0.2.50 passed --version and doctor and
 # still failed every `ahv run` at plugin load.

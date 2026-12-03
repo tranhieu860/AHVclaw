@@ -196,7 +196,15 @@ export function checkInstallBundleLink(fork) {
  * @returns {object} Doctor check including the installed engine range.
  */
 export function checkNodeEngine(fork, version = process.versions.node) {
-  const check = { name: 'node', value: `v${version}`, required: '>=22' }
+  const execPath = process.execPath
+  const check = { name: 'node', value: `v${version}`, required: '>=22', execPath, private: false }
+  try {
+    const pin = JSON.parse(readFileSync(join(fork, 'scripts/prod/node-pin.json'), 'utf8'))
+    const privateNode = join(homedir(), '.ahv', 'node', `v${version}`, 'bin', 'node')
+    check.private = pin.version === version && execPath === realpathSync(privateNode)
+  } catch {
+    // Older trees and a missing runtime use the system Node.
+  }
   try {
     const manifest = JSON.parse(readFileSync(join(fork, 'apps/cli/package.json'), 'utf8'))
     if (typeof manifest.engines?.node === 'string') {
@@ -223,10 +231,15 @@ async function doctor() {
   //   POST /v1/chat/completions vẫn work — router có thể gate /v1/models
   //   khác auth level. `ok` = true, bot vẫn cho run, log warning).
   // - ok = healthy.
-  const checks = [checkNodeEngine(FORK)]
+  const nodeCheck = checkNodeEngine(FORK)
+  const checks = [nodeCheck]
 
   try {
-    const pnpmVer = (await execCapture('pnpm', ['-v'])).stdout.trim()
+    const corepack = join(dirname(nodeCheck.execPath), 'corepack')
+    const pnpm = nodeCheck.private && existsSync(corepack)
+      ? await execCapture(nodeCheck.execPath, [corepack, 'pnpm', '-v'], { cwd: FORK })
+      : await execCapture('pnpm', ['-v'], { cwd: FORK })
+    const pnpmVer = pnpm.stdout.trim()
     const pnpmMajor = Number(pnpmVer.split('.')[0])
     checks.push({
       name: 'pnpm', severity: pnpmMajor >= 10 ? 'ok' : 'error',

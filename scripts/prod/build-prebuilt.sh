@@ -83,6 +83,11 @@ PY
 glibc="$(printf '%s' "$scan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["glibc"])')"
 glibc_optional="$(printf '%s' "$scan" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["optional"]))')"
 node="$(node -v 2>/dev/null || echo unknown)"
+# The archive includes the source tree, including scripts/prod/node-pin.json.
+node_pin=""
+if [ -f "$src/scripts/prod/node-pin.json" ]; then
+  node_pin="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$src/scripts/prod/node-pin.json")"
+fi
 # AHV_PREBUILT_REQUIRE_GLIBC: publish the archive only when it runs on hosts
 # this old. release-cli.sh sets the fleet's floor: the reference machine's own
 # build (glibc 2.39) then stays out of the channel and the platform is left to
@@ -129,13 +134,13 @@ mv -f "$tmp" "$out/$file"
 # The dsh core decides what a host that cannot use the archive may do: a 0.1
 # core builds from source there, a 0.2 core must not (the CMS gate reads it).
 core="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$src/apps/cli/package.json" 2>/dev/null || true)"
-python3 - "$out" "$tag" "$platform" "$file" "$sha" "$size" "$glibc" "$node" "$build_glibc" "$glibc_optional" "$core" <<'PY'
+python3 - "$out" "$tag" "$platform" "$file" "$sha" "$size" "$glibc" "$node" "$build_glibc" "$glibc_optional" "$core" "$node_pin" <<'PY'
 import json
 import os
 import sys
 import time
 
-out, tag, platform, file, sha, size, glibc, node, build_glibc, glibc_optional, core = sys.argv[1:]
+out, tag, platform, file, sha, size, glibc, node, build_glibc, glibc_optional, core, node_pin = sys.argv[1:]
 
 def load(path):
     try:
@@ -166,6 +171,10 @@ if manifest.get("version") != tag:
     manifest = {"version": tag, "packages": {}}
 if core:
     manifest["core"] = core
+if node_pin:
+    manifest["node_pin"] = json.loads(node_pin)
+else:
+    manifest.pop("node_pin", None)
 manifest.setdefault("packages", {})[platform] = entry
 write(tag_path, manifest)
 
