@@ -6,6 +6,7 @@ prod="${AHV_TEST_PROD:-$here/..}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/home" DSH_HOME="$scratch/dsh"
+unset AHV_HOME AHV_BIN AHV_BRANCH AHV_REPO_URL
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export REAL_NODE="$(command -v node)" CALLS="$scratch/calls"
