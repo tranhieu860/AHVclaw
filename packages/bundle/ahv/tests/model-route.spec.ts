@@ -21,9 +21,9 @@ async function requestSelection(model: string | undefined, resumed = false): Pro
     followup: () => { requested = next },
     model: { select: (selection: Selection) => { next = selection } },
   }
-  const open = async (options: { agentOptions: Selection; setup: (ctx: typeof agentCtx, value: typeof agent) => void }) => {
+  const open = async (options: { agentOptions: Selection; setup: (ctx: typeof agentCtx, value: typeof agent) => Promise<void> }) => {
     if (!resumed) next = options.agentOptions
-    options.setup(agentCtx, agent)
+    await options.setup(agentCtx, agent)
     return { agent }
   }
   const saved = { stdout: internals.stdout, stderr: internals.stderr }
@@ -35,6 +35,7 @@ async function requestSelection(model: string | undefined, resumed = false): Pro
         appExit: resolve,
         agents: { create: open, resume: open },
         agentDefaultModel: { currentSelection: () => DEFAULT },
+        workingDirectory: { get: () => '/tmp', ensure: async () => '/tmp' },
         sessions: { flush: () => Promise.resolve() },
         llm: {
           listProviders: () => [{ id: 'ahv-router' }, { id: 'claude' }],

@@ -54,6 +54,15 @@ get(session: Session): string
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 
 /**
+ * Resolve a Session's current or original directory without writing to the Session.
+ * @param session - live or detached Session.
+ * @param signal - cancellation for filesystem inspection.
+ * @returns the existing directory.
+ * @throws {@link WorkingDirectoryError} when neither directory exists.
+ */
+async resolve(session: Session, signal: AbortSignal = this.lifecycle.signal): Promise<string>
+
+/**
  * Move one Session's directory to `path`. Existing processes keep their directories. Callers are
  * Host operations that chose the directory; a model-supplied path would move the workspace-write
  * boundary with it.

@@ -14,7 +14,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
@@ -27,6 +26,8 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-working-directory'
 
 /** Stable Cordis plugin name. */
 export const name = 'bot-runner'
@@ -34,7 +35,7 @@ export const name = 'bot-runner'
 /** Core services required before the bot turn can start. */
 // `llm` is required so a bare `--model` id can be placed on its owning
 // provider without the caller having to know which one that is.
-export const inject = ['agentDefaultModel', 'agents', 'sessions', 'botStartup', 'llm', 'systemPrompt']
+export const inject = ['agentDefaultModel', 'agents', 'sessions', 'botStartup', 'llm', 'systemPrompt', 'workingDirectory']
 
 /** Runner config: everything the bot-startup provider resolved. */
 export interface Config {
@@ -363,12 +364,36 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   let disposeErrors: (() => void) | undefined
   let disposeTerminals: (() => void) | undefined
 
+  const workingDirectory = ctx.get('workingDirectory')
+  const persistence = ctx.get('sessionPersistence')
+  let cwd = config.cwd
+  let checkedDirectory = config.cwd
+
   try {
+    if (resumed && workingDirectory !== undefined && persistence !== undefined) {
+      // Check a read-only snapshot before resume can migrate the log or repair an interrupted turn.
+      const id = SessionId(targetId)
+      const reader = await persistence.open(id, 'read')
+      try {
+        const { events, eventState } = await reader.read()
+        const snapshot = sessions.prepare(id, {
+          seed: events, eventState, inheritedEventCount: reader.inheritedEventCount,
+          meta: structuredClone(reader.header),
+        })
+        checkedDirectory = workingDirectory.get(snapshot)
+        await workingDirectory.resolve(snapshot)
+      } finally { await reader.close() }
+    }
+
     const sameAsDefault = chosen.provider === selection.provider && chosen.model === selection.model
     const runSelection = sameAsDefault ? selection : chosen
-    const setup = (agentCtx: Context, agent: Agent) => {
-      // A restored Session carries its last route. Select this run's route before the first step.
-      if (resumed) agent.model.select(runSelection)
+    const setup = async (agentCtx: Context, agent: Agent) => {
+      if (resumed) {
+        if (workingDirectory === undefined) throw new Error('bot-runner: workingDirectory is required to resume')
+        checkedDirectory = workingDirectory.get(agent.session)
+        cwd = await workingDirectory.ensure(agent)
+        agent.model.select(runSelection)
+      }
       installModelSelection(agentCtx)
     }
     const { agent } = resumed
@@ -385,11 +410,6 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       })
 
     emitLock.session = agent.session
-    const missingDirectory = resumed ? missingSessionDirectory(agent.session) : undefined
-    if (missingDirectory !== undefined) {
-      reportMissingSessionDirectory(io, agent.session.header.id, missingDirectory, config.output)
-      return
-    }
     disposeStream = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
       if (subject !== agent || frame.type !== 'chunk' || config.output !== 'jsonl') return
       if (frame.chunk.type === 'text-delta' && frame.chunk.text !== '') {
@@ -400,7 +420,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       emit(io, {
         type: 'session_meta',
         session_id: agent.session.header.id,
-        cwd: agent.session.header.cwd ?? config.cwd,
+        cwd,
         model: chosen.model,
         resumed,
       })
@@ -471,36 +491,16 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
       return
     }
     io.exit(0)
+  } catch (error) {
+    if (!resumed || emitLock.session !== undefined
+      || !(error instanceof Error) || !('code' in error) || error.code !== 'WORKING_DIRECTORY_UNAVAILABLE') throw error
+    reportMissingSessionDirectory(io, targetId, checkedDirectory, config.output)
   } finally {
     disposeStream?.()
     disposeErrors?.()
     disposeTerminals?.()
     dispose()
   }
-}
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    // Missing or unreadable: the caller treats both as "cannot run here".
-    return false
-  }
-}
-
-/**
- * Find the project directory a resumed Session can no longer run in.
- * dsh 0.2.1 confines tools to the Session header `cwd`, and its
- * working-directory service restores a vanished directory only to that header
- * `cwd`; once the header directory is gone, every tool fails inside the sandbox
- * (`bwrap: Can't find source path`), and moving the Session elsewhere keeps the
- * write permission on the missing path.
- * @param session - the resumed Session.
- * @returns the missing header directory, or undefined when the Session has none or it exists.
- */
-export function missingSessionDirectory(session: Session): string | undefined {
-  const root = session.header.cwd
-  return root === undefined || isDirectory(root) ? undefined : root
 }
 
 /**
@@ -511,7 +511,7 @@ export function missingSessionDirectory(session: Session): string | undefined {
  * `reason: session_dir_missing` names the cause. The Session log is left as is.
  * @param io - process-facing effects.
  * @param sessionId - the resumed Session id.
- * @param directory - the missing header directory.
+ * @param directory - the unavailable working directory.
  * @param output - the requested output mode.
  */
 function reportMissingSessionDirectory(io: BotIo, sessionId: string, directory: string, output: 'jsonl' | 'text'): void {

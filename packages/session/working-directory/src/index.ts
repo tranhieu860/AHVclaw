@@ -168,24 +168,38 @@ export class WorkingDirectoryService extends Service {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
       const current = this.get(agent.session)
-      const target = await this.ctx.fs.resolve(current, { signal: control })
-      const info = await this.ctx.fs.stat(target, control)
+      const directory = await this.resolve(agent.session, control)
       control.throwIfAborted()
       agent.ctx.fiber.assertActive()
-      if (info?.type === 'directory') {
+      if (directory === current) {
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
-          agent.session.append('workspace-root/change', { cwd: current })
+          agent.session.append('workspace-root/change', { cwd: directory })
         }
-        return current
+      } else {
+        this.commit(agent, directory, true, control)
       }
-      const original = agent.session.header.cwd ?? this.defaultDirectory
-      const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
-        `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      ))
-      this.commit(agent, restored, true, control)
-      return restored
+      return directory
     }))
+  }
+
+  /**
+   * Resolve a Session's current or original directory without writing to the Session.
+   * @param session - live or detached Session.
+   * @param signal - cancellation for filesystem inspection.
+   * @returns the existing directory.
+   * @throws {@link WorkingDirectoryError} when neither directory exists.
+   */
+  async resolve(session: Session, signal: AbortSignal = this.lifecycle.signal): Promise<string> {
+    const current = this.get(session)
+    const target = await this.ctx.fs.resolve(current, { signal })
+    const info = await this.ctx.fs.stat(target, signal)
+    signal.throwIfAborted()
+    if (info?.type === 'directory') return current
+    const original = session.header.cwd ?? this.defaultDirectory
+    return this.directory(original, original, signal, () => new WorkingDirectoryError(
+      `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
+      'WORKING_DIRECTORY_UNAVAILABLE',
+    ))
   }
 
   /**
