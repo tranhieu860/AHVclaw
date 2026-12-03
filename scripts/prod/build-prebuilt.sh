@@ -96,9 +96,9 @@ fi
 if [ -n "${AHV_PREBUILT_REQUIRE_GLIBC:-}" ] && ! python3 -c 'import sys; k=lambda v: tuple(int(p) for p in v.split(".")); sys.exit(0 if k(sys.argv[1]) <= k(sys.argv[2]) else 1)' "$glibc" "$AHV_PREBUILT_REQUIRE_GLIBC"; then
   echo "prebuilt $platform needs glibc $glibc > $AHV_PREBUILT_REQUIRE_GLIBC; not published (the CI build supplies it)" >&2
   mkdir -p "$out"
-  python3 - "$out" "$tag" <<'PY'
+  python3 - "$out" "$tag" "$node_pin" <<'PY'
 import json, os, sys
-out, tag = sys.argv[1:]
+out, tag, node_pin = sys.argv[1:]
 path = os.path.join(out, tag + ".json")
 try:
     manifest = json.load(open(path, encoding="utf-8"))
@@ -107,6 +107,8 @@ except Exception:
 if manifest.get("version") != tag:
     manifest = {"version": tag, "packages": {}}
 manifest.setdefault("packages", {})
+if node_pin:
+    manifest["node_pin"] = json.loads(node_pin)
 tmp = path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as stream:
     json.dump(manifest, stream, indent=2)

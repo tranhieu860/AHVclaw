@@ -526,7 +526,7 @@ cat > "$AHV_HOME/bin/ahv" <<'CLI'
 #!/bin/sh
 case "$1" in
   --version) echo 'ahv v0.2.101';;
-  doctor) echo '{"ok":true,"error_count":0,"checks":[{"name":"node","ok":true}]}';;
+  doctor) printf '%s\\n' "$AHV_TEST_DOCTOR";;
   login) echo '{"providers":{"claude":{}}}';;
   *) exit 1;;
 esac
@@ -552,6 +552,21 @@ printf bytes > "$2/ahv-cli-$1-linux-x64.tar.zst"
         identity = self.bin / 'id'
         identity.write_text(f'#!/bin/sh\necho {os.getuid()}\n')
         identity.chmod(0o755)
+        for doctor in [
+            {"ok": False, "checks": [{"name": "node", "ok": True}]},
+            {"ok": True, "checks": [{"name": "node", "ok": False}]},
+            {"ok": True, "checks": []},
+        ]:
+            with self.subTest(doctor=doctor):
+                result = subprocess.run(
+                    ['bash', str(release_script)], env=dict(env, AHV_TEST_DOCTOR=json.dumps(doctor)),
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('smoke: doctor not ok', result.stdout)
+                self.assertFalse((self.root / 'pushed').exists())
+                self.assertEqual(json.loads((self.channel / 'channels.json').read_text())['canary'], 'v0.2.100')
+        env['AHV_TEST_DOCTOR'] = json.dumps({"ok": True, "checks": [{"name": "node", "ok": True}]})
         lock = os.open(self.channel, os.O_RDONLY)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)

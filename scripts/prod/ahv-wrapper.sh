@@ -234,7 +234,7 @@ case "${1:-}" in
     root_manifest="$(git show "$target:package.json")"
     update_node="$NODE"
     target_version=""
-    if git cat-file -e "$target:scripts/prod/node-pin.json"; then
+    if git cat-file -e "$target:scripts/prod/node-pin.json" 2>/dev/null; then
       target_version="$(git show "$target:scripts/prod/node-pin.json" | node_pin_version)" || {
         echo "ahv update: pin Node không hợp lệ ở bản đích." >&2
         exit 1
@@ -263,6 +263,10 @@ case "${1:-}" in
     git -C "$FORK" checkout -- pnpm-lock.yaml 2>/dev/null || true
     if ! git -C "$FORK" diff --quiet || ! git -C "$FORK" diff --cached --quiet; then
       echo "ahv update: source dirty tại $FORK, skip pull. Chạy 'git -C $FORK status' để xem." >&2
+      exit 1
+    fi
+    if ! git merge-base --is-ancestor HEAD "$target"; then
+      echo "ahv update: nhánh hiện tại không thể fast-forward tới bản đã kiểm." >&2
       exit 1
     fi
     git -C "$FORK" merge --ff-only "$target"

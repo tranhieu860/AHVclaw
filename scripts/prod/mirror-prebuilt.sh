@@ -59,7 +59,8 @@ merge() { # tag platform local-file
   python3 - "$dir" "$1" "$2" "$3" "$work/meta.json" <<'PY'
 import json, os, sys
 d, tag, platform, name, meta_path = sys.argv[1:]
-entry = dict(json.load(open(meta_path))["packages"][platform], file=name)
+meta = json.load(open(meta_path))
+entry = dict(meta["packages"][platform], file=name)
 def write(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as stream:
@@ -75,6 +76,8 @@ except (OSError, ValueError):
 if manifest.get("version") != tag:
     manifest = {"version": tag, "packages": {}}
 manifest.setdefault("packages", {})[platform] = entry
+if "node_pin" in meta:
+    manifest["node_pin"] = meta["node_pin"]
 write(path, manifest)
 channels = json.load(open(os.path.join(d, "channels.json")))
 if channels.get("stable") == tag:

@@ -206,11 +206,15 @@ export function checkNodeEngine(fork, version = process.versions.node) {
     // Older trees and a missing runtime use the system Node.
   }
   try {
-    const manifest = JSON.parse(readFileSync(join(fork, 'apps/cli/package.json'), 'utf8'))
-    if (typeof manifest.engines?.node === 'string') {
-      check.required = manifest.engines.node
-      const { satisfies } = createRequire(join(fork, 'package.json'))('semver')
-      check.ok = satisfies(version, check.required)
+    const ranges = new Set(['apps/cli/package.json', 'package.json'].map(file => (
+      JSON.parse(readFileSync(join(fork, file), 'utf8')).engines?.node
+    )))
+    ranges.delete(undefined)
+    if (ranges.size > 0) {
+      const { satisfies, validRange } = createRequire(join(fork, 'package.json'))('semver')
+      check.required = [...ranges].join(' và ')
+      check.ok = [...ranges].every(range => typeof range === 'string' && range.trim()
+        && validRange(range) && satisfies(version, range))
     } else {
       check.ok = Number(version.split('.')[0]) >= 22
     }
@@ -235,12 +239,18 @@ async function doctor() {
   const checks = [nodeCheck]
 
   try {
+    const options = () => ({
+      cwd: FORK,
+      env: { ...process.env, COREPACK_ENABLE_NETWORK: '0' },
+      signal: AbortSignal.timeout(6000),
+    })
+    let pnpm = await execCapture('pnpm', ['-v'], options())
     const corepack = join(dirname(nodeCheck.execPath), 'corepack')
-    const pnpm = nodeCheck.private && existsSync(corepack)
-      ? await execCapture(nodeCheck.execPath, [corepack, 'pnpm', '-v'], { cwd: FORK })
-      : await execCapture('pnpm', ['-v'], { cwd: FORK })
+    if (pnpm.code !== 0 && nodeCheck.private && existsSync(corepack)) {
+      pnpm = await execCapture(nodeCheck.execPath, [corepack, 'pnpm', '-v'], options())
+    }
     const pnpmVer = pnpm.stdout.trim()
-    const pnpmMajor = Number(pnpmVer.split('.')[0])
+    const pnpmMajor = pnpm.code === 0 ? Number(pnpmVer.split('.')[0]) : 0
     checks.push({
       name: 'pnpm', severity: pnpmMajor >= 10 ? 'ok' : 'error',
       ok: pnpmMajor >= 10, value: pnpmVer, required: '>=10',

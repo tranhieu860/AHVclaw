@@ -67,6 +67,10 @@ if [ -d "$SRC/.git" ]; then
   git fetch origin --tags --force
   target="$(git rev-parse --verify "refs/remotes/origin/$AHV_BRANCH^{commit}" 2>/dev/null \
     || git rev-parse --verify "$AHV_BRANCH^{commit}")"
+  if git show-ref --verify --quiet "refs/heads/$AHV_BRANCH" \
+    && ! git merge-base --is-ancestor "refs/heads/$AHV_BRANCH" "$target"; then
+    fail "Nhánh $AHV_BRANCH không thể fast-forward tới bản đã kiểm."
+  fi
 else
   log "Clone $AHV_REPO_URL → $SRC (khoảng 100MB)..."
   source_stage="$(mktemp -d "$AHV_HOME/.src.XXXXXXXX")"
@@ -111,7 +115,7 @@ check_node() {
 }
 
 node_pin=""
-if git cat-file -e "$target:scripts/prod/node-pin.json"; then
+if git cat-file -e "$target:scripts/prod/node-pin.json" 2>/dev/null; then
   node_pin="$(git show "$target:scripts/prod/node-pin.json")"
   version="$(python3 -c '
 import json, re, sys
@@ -160,10 +164,10 @@ print(sha)
 
   # Competing installs can reuse a verified Node published while they downloaded.
   (
-    flock -x 9
+    flock -x 9 || exit 1
     if [ -x "$node_dest/bin/node" ] && check_node "$node_dest/bin/node" "$version"; then exit 0; fi
     if [ -e "$node_dest" ] || [ -L "$node_dest" ]; then
-      mv -T -- "$node_dest" "$node_stage/previous"
+      mv -T -- "$node_dest" "$node_stage/previous" || exit 1
     fi
     if ! mv -T -- "$node_stage/runtime" "$node_dest"; then
       if [ -e "$node_stage/previous" ] || [ -L "$node_stage/previous" ]; then
@@ -179,7 +183,8 @@ fi
 
 if [ -n "$source_stage" ]; then
   git restore --source="$target" --staged --worktree -- .
-  mv -T -- "$source_stage" "$SRC" || fail "Không đặt được source tại $SRC"
+  python3 -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' "$source_stage" "$SRC" \
+    || fail "Không đặt được source tại $SRC"
   source_stage=""
   cd "$SRC"
 else
@@ -203,6 +208,10 @@ esac
 PNPM=(pnpm)
 if command -v corepack >/dev/null 2>&1; then
   PNPM=(corepack pnpm)
+  if ! command -v pnpm >/dev/null 2>&1 && [ -n "$node_pin" ] \
+    && [ "$(command -v corepack)" = "$node_dest/bin/corepack" ]; then
+    corepack enable --install-directory "$node_dest/bin" pnpm || fail "Không tạo được pnpm shim cho Node riêng"
+  fi
 fi
 PNPM_VERSION="$("${PNPM[@]}" --version)" || fail "Cần $PACKAGE_MANAGER. Cài: npm i -g $PACKAGE_MANAGER"
 wanted_pnpm="${PACKAGE_MANAGER#pnpm@}"
