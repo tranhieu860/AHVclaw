@@ -463,7 +463,8 @@ describe('in-process structured output', () => {
     const releaseFlush = Promise.withResolvers<undefined>()
     let held = false
     ctx.on('session/flush', async (session) => {
-      if (session.header.parentSession === undefined || held) return
+      if (session.header.parentSession === undefined || held
+        || session.snapshotEvents().at(-1)?.type !== 'turn/end') return
       held = true
       flushing.resolve(undefined)
       await releaseFlush.promise

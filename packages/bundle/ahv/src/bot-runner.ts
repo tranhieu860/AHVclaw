@@ -366,6 +366,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   const persistence = ctx.get('sessionPersistence')
   let cwd = config.cwd
   let checkedDirectory = config.cwd
+  let resumed = resumeId !== undefined
 
   if (persistence === undefined) throw new Error('bot-runner requires Session persistence')
 
@@ -373,7 +374,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
     // A caller which reserved a fresh ID may reopen after a crash before
     // create or after create. The backend still arbitrates write ownership.
     const reopenReserved = config.requestReceiptV2 === true && explicitId !== undefined
-    const resumed = resumeId !== undefined ||
+    resumed = resumed ||
       (reopenReserved && await persistence.stat(SessionId(targetId)) !== undefined)
     if (resumed && workingDirectory !== undefined) {
       // Check a read-only snapshot before resume can migrate the log or repair an interrupted turn.

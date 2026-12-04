@@ -1104,6 +1104,27 @@ export class SessionStore extends Service {
     return callbacks.length > 0
   }
 
+  private readonly idleTurnCheckpointOwners = new WeakSet<Session>()
+
+  /**
+   * Let an activation owner checkpoint this instance's quiet completed turns.
+   * @param session - the managed Session.
+   * @returns a release function for the activation scope.
+   */
+  ownIdleTurnCheckpoints(session: Session): () => void {
+    this.idleTurnCheckpointOwners.add(session)
+    return () => { this.idleTurnCheckpointOwners.delete(session) }
+  }
+
+  /**
+   * Check whether this exact Session has an activation owner for idle checkpoints.
+   * @param session - the Session whose turn just ended.
+   * @returns whether the activation owner will checkpoint after the driver goes idle.
+   */
+  hasIdleTurnCheckpointOwner(session: Session): boolean {
+    return this.idleTurnCheckpointOwners.has(session)
+  }
+
   private readonly turnCommits = new WeakMap<SessionEvent<'turn/end'>, Promise<void>>()
 
   /**

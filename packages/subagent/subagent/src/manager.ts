@@ -1139,6 +1139,7 @@ export class SubagentManager {
       const { create, childId } = inputs
       let structured: StructuredAttachment | undefined
       const setup = async (childCtx: Context, child: Agent): Promise<void> => {
+        childCtx.effect(() => childCtx.sessions.ownIdleTurnCheckpoints(child.session))
         // Only fresh creation appends the descriptor and delegated policy after
         // the inherited marker; a cold resume replays those persisted events.
         if (inputs.composition.agentPreset !== undefined) {
@@ -1305,8 +1306,11 @@ export class SubagentManager {
         ))
         if (readiness === 'closed') return
         if (readiness === 'retry') continue
+        // Checkpoint the child before waiting on a parked inbox or a descendant.
+        const finalSeq = activation.handle.agent.session.seq
+        await this.flushFinalState(activation)
         if (readiness === 'wait') {
-          await idleObservation.promise
+          if (activation.failureAt === undefined) await idleObservation.promise
           continue
         }
 
@@ -1315,8 +1319,6 @@ export class SubagentManager {
             .filter(item => item.ancestors.at(-1) === activation.childId).map(item => item.childId))
           if (branches.size > 0 && await this.waitForTreeWork(activation.root, branches)) continue
         }
-        const finalSeq = activation.handle.agent.session.seq
-        await this.flushFinalState(activation)
         const attempt = await this.locks.run<SettlementAttempt>(activation.childId, () => {
           const state = this.settlementState(activation, idleObservation)
           if (state !== 'ready') return Promise.resolve(state)

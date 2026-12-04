@@ -417,7 +417,12 @@ export class ReactLoopAgent implements Agent {
       try {
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
         const terminal = this.session.append('turn/end', { turn, reason: turnEnds! })
-        await this.ctx.sessions.flushTurn(this.session, terminal)
+        // The activation manager checkpoints a quiet child after it goes idle.
+        // Preserve the turn barrier for queued work and failure or cancellation.
+        if (this.inbox.hasPending || terminal.data.reason.kind !== 'completed'
+          || !this.ctx.sessions.hasIdleTurnCheckpointOwner(this.session)) {
+          await this.ctx.sessions.flushTurn(this.session, terminal)
+        }
       } catch (error: unknown) {
         this.throwError(error)
       }

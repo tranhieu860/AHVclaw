@@ -32,7 +32,7 @@ function botSeesMissingSession(code: string, message: string): boolean {
 describe('bot-runner resume', () => {
   /** Run one invocation over a Session rooted at `root`; return its exit code, rows, and whether a prompt was sent. */
   async function run(root: string | undefined, resume: boolean, projected = root, startup = directory(),
-    stored?: { ctx: Context; session: Session }) {
+    stored?: { ctx: Context; session: Session }, statError?: Error) {
     const turnSession = stored?.session ?? session(root)
     const effects: string[] = []
     let prompted = false
@@ -79,7 +79,7 @@ describe('bot-runner resume', () => {
           },
           workingDirectory,
           sessionPersistence: {
-            stat: async () => undefined,
+            stat: () => statError === undefined ? Promise.resolve(undefined) : Promise.reject(statError),
             open: async (_id: string, access: string) => {
               effects.push(access)
               if (stored !== undefined) return stored.ctx.sessionPersistence.open(stored.session.id, 'read')
@@ -95,7 +95,7 @@ describe('bot-runner resume', () => {
         const ctx = { get: (name: string) => services[name], on: () => () => {} } as never
         internals.stdout = { write: (chunk: string) => { stdout += chunk; return true } }
         internals.stderr = { write: () => true }
-        apply(ctx, Config({ prompt: 'hi', cwd: startup, ...resume ? { resumeSessionId: 'bot-session-1', model: 'ahv-router/AHV-Holding-DEV' } : {}, output: 'jsonl', noColor: true, noBanner: true, systemSuffix: '' }))
+        apply(ctx, Config({ prompt: 'hi', cwd: startup, ...resume ? { resumeSessionId: 'bot-session-1', model: 'ahv-router/AHV-Holding-DEV' } : statError === undefined ? {} : { sessionId: 'bot-session-1', requestId: 'request-1', requestReceiptV2: true }, output: 'jsonl', noColor: true, noBanner: true, systemSuffix: '' }))
       })
     } finally { Object.assign(internals, before) }
     const rows = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
@@ -113,6 +113,16 @@ describe('bot-runner resume', () => {
     expect(row).toMatchObject({ type: 'error', code: 'internal_error', terminal: true, reason: 'session_dir_missing' })
     expect(row!.message).toContain(gone)
     expect(botSeesMissingSession(row!.code as string, row!.message as string)).toBe(true)
+  })
+
+  it('reports the original error when reserved-session stat fails before resume', async () => {
+    const startup = directory()
+    const original = Object.assign(new Error('reserved session stat failed'), { code: 'WORKING_DIRECTORY_UNAVAILABLE' })
+    const { rows, code, effects, prompted } = await run(startup, false, startup, startup, undefined, original)
+    expect(rows).toEqual([expect.objectContaining({ type: 'error', message: expect.stringContaining(original.message) })])
+    expect(code).toBe(1)
+    expect(effects).toEqual([])
+    expect(prompted).toBe(false)
   })
 
   it('runs a resumed Session whose header directory exists', async () => {

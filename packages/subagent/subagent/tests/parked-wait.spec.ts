@@ -191,6 +191,33 @@ describe('completion around parked child inboxes', () => {
     }
   })
 
+  it('flushes a terminal when the idle edge parks the child before settlement', async () => {
+    const harness = await setup()
+    const { ctx, parent } = harness
+    const input = message('parked at idle')
+    const flush = vi.fn()
+    ctx.on('agent/status', ({ agent, status }) => {
+      if (agent.session.header.parentSession === parent.id && status === 'idle'
+        && agent.session.snapshotEvents().at(-1)?.type === 'turn/end') {
+        agent.inject(input)
+      }
+    })
+    ctx.on('session/flush', (session) => {
+      if (session.header.parentSession === parent.id
+        && session.snapshotEvents().some(event => event.type === 'turn/end')) flush()
+    })
+    try {
+      const started = await harness.start()
+      const child = ctx.agents.get(started.childId)!
+      await child.whenIdle()
+      expect(child.inbox.nextStep).toContainEqual(input)
+      await vi.waitFor(() => { expect(flush).toHaveBeenCalled() })
+      expect(ctx.agents.get(child.id)).toBe(child)
+    } finally {
+      await harness.dispose()
+    }
+  })
+
   it('releases a final-result wait when direct injection parks the idle child during flush', async () => {
     const harness = await setup()
     const { ctx, parent, gate, track } = harness
