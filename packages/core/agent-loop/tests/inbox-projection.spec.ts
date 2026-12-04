@@ -23,7 +23,8 @@ function state(parts: {
 } = {}): InboxProjectionState {
   return {
     queues: { 'next-turn': parts.nextTurn ?? [], 'next-step': parts.nextStep ?? [] },
-    claim: { pending: parts.pending ?? [], interrupted: parts.interrupted ?? [] },
+    claim: { pending: parts.pending ?? [], active: [], interrupted: parts.interrupted ?? [] },
+    logged: {},
   }
 }
 
@@ -171,7 +172,7 @@ describe('inbox settlement replay', () => {
     const events = session.snapshotEvents()
     const state = fold(events.slice(before.length), checkpoint)
     expect(state).toEqual(fold(events))
-    expect(state.claim).toEqual({ pending: [], interrupted: [message] })
+    expect(state.claim).toEqual({ pending: [], active: [], interrupted: [message] })
     expect(projection.wire.view(state)).toBe(projection.wire.view(checkpoint))
   })
 
@@ -196,7 +197,7 @@ describe('inbox settlement replay', () => {
 
     expect(ctx.sessionProjections.restoreFloor(oldRows)).toBe(0)
     const restored = ctx.sessionProjections.restore(oldRows, events, SessionLogOffset(0), session.header, SessionLogOffset(0))
-    expect(restored.checkpoint).toEqual({ inbox: { ver: 3, seq: returned.seq, val: fold(events) } })
+    expect(restored.checkpoint).toEqual({ inbox: { ver: 5, seq: returned.seq, val: fold(events) } })
     expect(restored.snapshot.values).toEqual({ inbox: queues })
   })
 })
