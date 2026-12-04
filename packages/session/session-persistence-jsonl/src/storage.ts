@@ -431,8 +431,17 @@ export class JsonlBackendTracker {
    * @throws {SessionAlreadyOwnedError} when an active write handle exists.
    */
   claimWrite(id: SessionId): void {
-    if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
+    this.assertWriteAvailable(id)
     this.writers.set(id, null)
+  }
+
+  /**
+   * Report an in-process writer without taking ownership.
+   * @param id - the session to check.
+   * @throws {SessionAlreadyOwnedError} when an active write handle exists.
+   */
+  assertWriteAvailable(id: SessionId): void {
+    if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
   }
 
   /**

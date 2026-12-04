@@ -61,17 +61,33 @@ export class SessionWriteLease {
   private constructor(private readonly held: HeldLock) {}
 
   /**
+   * Check the same kernel lock as a write open without creating a lock file.
+   * @param dir - the stored Session's artifact directory.
+   * @param id - the session the lock guards, for error identities.
+   * @returns resolves when the lock was absent or could be acquired and released.
+   * @throws {SessionAlreadyOwnedError} when the lock is held.
+   */
+  static async assertAvailable(dir: string, id: SessionId): Promise<void> {
+    const lease = await SessionWriteLease.acquire(dir, id, false).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+      throw error
+    })
+    await lease?.release()
+  }
+
+  /**
    * Acquire the session directory's kernel write lock.
    * @param dir - the session's artifact directory (created if absent).
    * @param id - the session the lock guards, for error identities.
+   * @param createLockFile - create the artifact directory and POSIX lock file if absent.
    * @returns the held lock.
    * @throws {SessionAlreadyOwnedError} while another holder keeps the lock.
    */
-  static async acquire(dir: string, id: SessionId): Promise<SessionWriteLease> {
+  static async acquire(dir: string, id: SessionId, createLockFile = true): Promise<SessionWriteLease> {
     const path = join(dir, LEASE_FILENAME)
     // Owner-only like materializePosix's directories: the lock may create the
     // session directory first, and both creators must agree on the mode.
-    await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (createLockFile) await mkdir(dir, { recursive: true, mode: 0o700 })
     /* v8 ignore start -- native Windows coverage exercises this platform branch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
       let handle: number
@@ -88,7 +104,7 @@ export class SessionWriteLease {
     // Bounded retry: locking an inode a releasing creator just unlinked (or a
     // recreated path) re-opens the fresh file; steady state needs one pass.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const handle = await open(path, 'w')
+      const handle = await open(path, createLockFile ? 'w' : 'r+')
       try {
         try {
           await tryLockExclusive(handle.fd)
@@ -112,6 +128,7 @@ export class SessionWriteLease {
       // against whatever now stands there.
       await handle.close()
     }
+    if (!createLockFile) throw new Error(`session "${id}": lock file changed during the write availability check`)
     throw new SessionAlreadyOwnedError(id)
   }
 

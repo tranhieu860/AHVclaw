@@ -198,6 +198,15 @@ export abstract class SessionPersistence extends Service {
   abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
 
   /**
+   * Report current write contention without opening or migrating the stored history.
+   * Success does not reserve ownership for a later write open.
+   * @param id - the stored session to check.
+   * @returns resolves when no writer was found during the check.
+   * @throws {SessionAlreadyOwnedError} when a writer is active.
+   */
+  assertWriteAvailable?(id: SessionId): Promise<void>
+
+  /**
    * Check configured write-history requirements without claiming ownership or changing storage.
    * @param id - the stored session to check.
    * @returns resolves when retained history meets the backend's requirements.

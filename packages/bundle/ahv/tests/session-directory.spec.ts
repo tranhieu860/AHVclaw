@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SessionStore, { type Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -32,7 +33,7 @@ function botSeesMissingSession(code: string, message: string): boolean {
 describe('bot-runner resume', () => {
   /** Run one invocation over a Session rooted at `root`; return its exit code, rows, and whether a prompt was sent. */
   async function run(root: string | undefined, resume: boolean, projected = root, startup = directory(),
-    stored?: { ctx: Context; session: Session }, statError?: Error) {
+    stored?: { ctx: Context; session: Session; persistence?: SessionPersistence }, statError?: Error) {
     const turnSession = stored?.session ?? session(root)
     const effects: string[] = []
     let prompted = false
@@ -46,6 +47,7 @@ describe('bot-runner resume', () => {
       followup: () => { effects.push('prompt'); prompted = true },
     }
     const before = { stdout: internals.stdout, stderr: internals.stderr }
+    const signals = (['SIGTERM', 'SIGINT'] as const).map(signal => [signal, process.listeners(signal)] as const)
     let code: number
     try {
       code = await new Promise<number>((resolve) => {
@@ -78,7 +80,7 @@ describe('bot-runner resume', () => {
             },
           },
           workingDirectory,
-          sessionPersistence: {
+          sessionPersistence: stored?.persistence ?? {
             stat: () => statError === undefined ? Promise.resolve(undefined) : Promise.reject(statError),
             open: async (_id: string, access: string) => {
               effects.push(access)
@@ -97,7 +99,14 @@ describe('bot-runner resume', () => {
         internals.stderr = { write: () => true }
         apply(ctx, Config({ prompt: 'hi', cwd: startup, ...resume ? { resumeSessionId: 'bot-session-1', model: 'ahv-router/AHV-Holding-DEV' } : statError === undefined ? {} : { sessionId: 'bot-session-1', requestId: 'request-1', requestReceiptV2: true }, output: 'jsonl', noColor: true, noBanner: true, systemSuffix: '' }))
       })
-    } finally { Object.assign(internals, before) }
+    } finally {
+      Object.assign(internals, before)
+      for (const [signal, existing] of signals) {
+        for (const listener of process.listeners(signal)) {
+          if (!existing.includes(listener)) process.off(signal, listener)
+        }
+      }
+    }
     const rows = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
     return { code, rows, prompted, effects }
   }
@@ -156,6 +165,45 @@ describe('bot-runner resume', () => {
   it('does not check a fresh Session', async () => {
     const { prompted } = await run(join(directory(), 'gone'), false)
     expect(prompted).toBe(true)
+  })
+
+  it.each([
+    { preset: 'standard', owned: true },
+    { preset: 'standard', owned: false },
+    { preset: 'unsupported', owned: false },
+  ])('reports writer contention before rejecting preset $preset (writer active = $owned)', async ({ preset, owned }) => {
+    const root = directory()
+    const host = new Context()
+    const cli = new Context()
+    try {
+      await host.plugin(SessionStore)
+      await host.plugin(JsonlPersistence, { root, compression: 'none' })
+      await cli.plugin(JsonlPersistence, { root, compression: 'none' })
+      const session = host.sessions.prepare(SessionId('bot-session-1'), { meta: { cwd: root, agentPreset: preset } })
+      const writer = await host.sessionPersistence.create(session.header)
+      try {
+        await writer.flush()
+        if (!owned) await writer.close()
+        const file = readdirSync(root, { recursive: true, encoding: 'utf8' }).find(name => name.endsWith('.jsonl'))
+        expect(file).toBeDefined()
+        const path = join(root, file!)
+        const before = readFileSync(path)
+        const { rows, code, effects, prompted } = await run(root, true, root, root, {
+          ctx: host, session, persistence: cli.sessionPersistence,
+        })
+        const message = owned
+          ? 'Internal: session "bot-session-1" is already owned by an active write handle'
+          : `Internal: session "bot-session-1" runs under agent preset "${preset}", which the bot runner does not compose`
+        expect(rows).toEqual([expect.objectContaining({ type: 'error', code: 'internal_error', terminal: true, retry_after_sec: 0, message })])
+        expect(code).toBe(1)
+        expect(effects).toEqual([])
+        expect(prompted).toBe(false)
+        expect(readFileSync(path)).toEqual(before)
+      } finally { await writer.close() }
+    } finally {
+      await cli.fiber.dispose()
+      await host.fiber.dispose()
+    }
   })
 
   it.each([true, false])('reads the persisted workspace change when the original vanished (workspace exists = %s)', async (exists) => {

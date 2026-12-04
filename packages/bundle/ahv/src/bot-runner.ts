@@ -386,6 +386,8 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         const preset = typeof selected === 'object' && selected !== null && 'agentPreset' in selected
           && typeof selected.agentPreset === 'string' ? selected.agentPreset : reader.header.agentPreset
         if (preset !== undefined) {
+          // The caller can relay to an active Web writer using the ordinary ownership error.
+          await persistence.assertWriteAvailable?.(id)
           throw new Error(`session "${id}" runs under agent preset "${preset}", which the bot runner does not compose`)
         }
         if (reader.header.origin === 'subagent') {

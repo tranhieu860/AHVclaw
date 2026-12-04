@@ -731,6 +731,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /** @inheritdoc */
+  override async assertWriteAvailable(id: SessionId): Promise<void> {
+    await this.ensureRootEncoding()
+    this.tracker.assertWriteAvailable(id)
+    const selected = await this.findLog(id)
+    this.tracker.assertWriteAvailable(id)
+    if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
+    await SessionWriteLease.assertAvailable(dirname(selected.currentPath), id)
+  }
+
+  /** @inheritdoc */
   override async checkWriteCompatibility(id: SessionId): Promise<void> {
     if (!this.config.requireCompatibleGenerations) return
     await this.ensureRootEncoding()
