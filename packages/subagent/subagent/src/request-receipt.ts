@@ -1,7 +1,7 @@
 /** Recover a caller's answer from the same Session after its delegated work settles. @module */
 
 import { interruptedToolOutcome, requestReceipt, type SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {} from './catalog.ts'
@@ -38,7 +38,7 @@ export function delegatedRequestReceipt(
   if (receipt.attempt === undefined) return { ...receipt, waitingFor: new Map() }
   const first = receipt.earlierAttempts?.[0] ?? receipt.attempt
   const rest = receipt.earlierAttempts === undefined ? [] : [...receipt.earlierAttempts.slice(1), receipt.attempt]
-  return { ...receipt, ...followDelegatedAttempt(events, inheritedEventCount, first, rest) }
+  return { ...receipt, ...followDelegatedAttempt(events, inheritedEventCount, first, rest, receipt.message.id) }
 }
 
 /** Settled response and child work that still owes it a notice. */
@@ -51,7 +51,7 @@ export interface DelegatedRequestReceipt extends SessionRequestReceipt {
 /** Follow child notices for one attempt, including across unrelated parent turns. */
 export function followDelegatedAttempt(
   events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, initial: readonly SessionEvent[],
-  retries: readonly (readonly SessionEvent[])[] = [],
+  retries: readonly (readonly SessionEvent[])[] = [], inputId?: MessageId,
 ): Pick<DelegatedRequestReceipt, 'attempt' | 'waitingFor' | 'problem'> {
   const children = new Map<string, SessionId>()
   const waiting = new Map<SessionId, DelegatedInput>()
@@ -102,7 +102,18 @@ export function followDelegatedAttempt(
 
   for (const event of attempt) {
     linkChild(event, waiting)
-    for (const { source } of claimed(event)) {
+    for (const { id, source } of claimed(event)) {
+      if (inputId !== undefined && id !== inputId) {
+        if (source.kind === 'user' || source.kind === 'retry') {
+          return { attempt: undefined, waitingFor: new Map(), problem: 'interrupted' }
+        }
+        if (source.kind === 'agent-message' || source.kind === 'subagent-settled') {
+          const input = waiting.get(source.senderSessionId)
+          if (input === undefined || !answersDelivery(source, source.senderSessionId, input)) {
+            return { attempt: undefined, waitingFor: new Map(), problem: 'interrupted' }
+          }
+        }
+      }
       if (source.kind !== 'subagent-settled') continue
       const input = waiting.get(source.senderSessionId)
       if (input !== undefined && answersDelivery(source, source.senderSessionId, input)) waiting.delete(source.senderSessionId)
@@ -130,13 +141,14 @@ export function followDelegatedAttempt(
       sends.clear()
       settled.clear()
     }
-    for (const { source, content } of claimed(event)) {
+    for (const { id, source, content } of claimed(event)) {
       if (start === undefined) continue
-      if (source.kind === 'user' && !retried.has(start)) foreignInput = true
+      if ((source.kind === 'user' || source.kind === 'retry')
+          && (inputId !== undefined ? id !== inputId : !retried.has(start))) foreignInput = true
       if (source.kind !== 'subagent-settled' && source.kind !== 'agent-message') continue
       const input = waiting.get(source.senderSessionId)
       if (input === undefined || !answersDelivery(source, source.senderSessionId, input)) {
-        if (source.replyTo !== undefined) foreignInput = true
+        if (inputId !== undefined || source.replyTo !== undefined) foreignInput = true
         continue
       }
       continued = true
@@ -172,6 +184,9 @@ export function followDelegatedAttempt(
         superseded.delete(child)
       }
     } else {
+      if (start !== undefined && retried.has(start) && foreignInput) {
+        return { attempt: undefined, waitingFor: new Map(), problem: 'interrupted' }
+      }
       for (const child of nextChildren.keys()) {
         const input = waiting.get(child)
         if (input?.messageId !== undefined) superseded.add(child)

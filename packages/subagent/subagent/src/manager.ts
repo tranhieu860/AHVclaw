@@ -370,6 +370,7 @@ export class SubagentManager {
         const { attempt, waitingFor, problem } = followDelegatedAttempt(
           events, source.inheritedEventCount, selected?.earlierAttempts?.[0] ?? last,
           selected?.earlierAttempts === undefined ? [] : [...selected.earlierAttempts.slice(1), last],
+          selected?.message.id,
         )
         if (problem !== undefined) return stop(problem)
         if (interruptedToolOutcome(attempt ?? []) !== undefined) return stop(TOOL_OUTCOME_UNKNOWN)

@@ -36,6 +36,7 @@ export interface BotStartupValues {
   /** Caller-supplied session id (mutually exclusive with resumeSessionId). */
   readonly sessionId: string | undefined
   readonly requestId?: string
+  readonly requestReceiptV2?: boolean
   /** Resume an existing session by id (mutually exclusive with sessionId). */
   readonly resumeSessionId: string | undefined
   /** Model to run this turn on; `provider/model` pins the provider too. */
@@ -56,6 +57,7 @@ function botCommand(): Command {
     .requiredOption('--prompt-file <path>', 'file containing prompt text; `-` reads stdin')
     .option('--cwd <dir>', 'absolute working directory for the agent', process.cwd())
     .option('--request-id <id>', 'idempotency key for this prompt within its Session')
+    .option('--request-receipt-v2', 'require a receipt bound to this request’s child admission')
     .option('--session-id <id>', 'caller-supplied session id (creates if new, mutually exclusive with --resume)')
     .option('--resume <id>', 'resume an existing session by id (mutually exclusive with --session-id)')
     .option('--model <id>', 'model for this turn; accepts `model` or `provider/model`')
@@ -89,6 +91,7 @@ export function apply(ctx: Context): void {
       cwd: string
       sessionId?: string
       requestId?: string
+      requestReceiptV2?: boolean
       resume?: string
       model?: string
       output: OutputMode
@@ -99,6 +102,10 @@ export function apply(ctx: Context): void {
       program.error('error: --session-id and --resume are mutually exclusive')
     }
     if (opts.requestId?.trim() === '') program.error('error: --request-id requires a non-empty id')
+    if (opts.requestReceiptV2 && (opts.requestId === undefined || opts.output !== 'jsonl'
+        || !(opts.sessionId || opts.resume))) {
+      program.error('error: --request-receipt-v2 requires --request-id, a session identity and JSONL output')
+    }
     const cwd = isAbsolute(opts.cwd) ? opts.cwd : resolvePath(opts.cwd)
     let prompt = ''
     try {
@@ -111,6 +118,7 @@ export function apply(ctx: Context): void {
       cwd,
       sessionId: opts.sessionId,
       ...opts.requestId === undefined ? {} : { requestId: opts.requestId },
+      ...opts.requestReceiptV2 ? { requestReceiptV2: true } : {},
       resumeSessionId: opts.resume,
       model: opts.model,
       output: opts.output,

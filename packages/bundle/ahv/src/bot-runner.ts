@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { installModelSelection, interruptedToolOutcome, type Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, interruptedToolOutcome, requestIdOf, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -43,6 +43,7 @@ export interface Config {
   readonly cwd: string
   readonly sessionId?: string | null
   readonly requestId?: string | null
+  readonly requestReceiptV2?: boolean
   readonly resumeSessionId?: string | null
   readonly model?: string | null
   readonly output: 'jsonl' | 'text'
@@ -57,6 +58,7 @@ export const Config: z<Config> = z.object({
   cwd: z.string().required(),
   sessionId: z.string(),
   requestId: z.string(),
+  requestReceiptV2: z.boolean(),
   resumeSessionId: z.string(),
   model: z.string(),
   output: z.union([z.const('jsonl' as const), z.const('text' as const)]).default('jsonl'),
@@ -67,7 +69,7 @@ export const Config: z<Config> = z.object({
 
 /** Bot public JSONL event taxonomy. */
 type BotEvent =
-  | { type: 'session_meta'; session_id: string; cwd: string; model: string; resumed: boolean; request_id?: string }
+  | { type: 'session_meta'; session_id: string; cwd: string; model: string; resumed: boolean; request_id?: string; request_receipt_version?: 2 }
   | { type: 'assistant_delta'; text: string }
   | { type: 'tool_status'; name: string; status: 'running' | 'ok' | 'error'; summary: string }
   | { type: 'assistant_final'; text: string }
@@ -325,7 +327,6 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   const resumeId = config.resumeSessionId != null && config.resumeSessionId !== '' ? config.resumeSessionId : undefined
   const explicitId = config.sessionId != null && config.sessionId !== '' ? config.sessionId : undefined
   const targetId = resumeId ?? explicitId ?? `bot-session-${randomUUID()}`
-  const resumed = resumeId !== undefined
 
   // Subscribe to session events BEFORE creating the agent so we catch every append.
   // Track final turn outcome + saw-assistant-final flag so we can decide the
@@ -369,6 +370,11 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   if (persistence === undefined) throw new Error('bot-runner requires Session persistence')
 
   try {
+    // A caller which reserved a fresh ID may reopen after a crash before
+    // create or after create. The backend still arbitrates write ownership.
+    const reopenReserved = config.requestReceiptV2 === true && explicitId !== undefined
+    const resumed = resumeId !== undefined ||
+      (reopenReserved && await persistence.stat(SessionId(targetId)) !== undefined)
     if (resumed && workingDirectory !== undefined) {
       // Check a read-only snapshot before resume can migrate the log or repair an interrupted turn.
       const id = SessionId(targetId)
@@ -397,6 +403,24 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
     const runSelection = sameAsDefault ? selection : chosen
     const setup = async (agentCtx: Context, agent: Agent) => {
       if (resumed) {
+        const requestId = config.requestId
+        if (config.requestReceiptV2 === true && requestId != null) {
+          const otherUser = (message: Parameters<typeof requestIdOf>[0]) =>
+            (message.source.kind === 'user' || message.source.kind === 'retry') && requestIdOf(message) !== requestId
+          if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(otherUser)) {
+            throw new Error(`session "${agent.id}" has another pending input`)
+          }
+          if (reopenReserved) {
+            const reader = await persistence.open(agent.id, 'read')
+            try {
+              const { events } = await reader.read()
+              if (delegatedRequestReceipt(events, reader.inheritedEventCount, requestId) === undefined
+                  && events.some(event => event.type === 'user/message' && otherUser(event.data))) {
+                throw new Error(`session "${agent.id}" already contains a different input`)
+              }
+            } finally { await reader.close() }
+          }
+        }
         if (workingDirectory === undefined) throw new Error('bot-runner: workingDirectory is required to resume')
         checkedDirectory = workingDirectory.get(agent.session)
         cwd = await workingDirectory.ensure(agent)
@@ -434,7 +458,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         cwd,
         model: chosen.model,
         resumed,
-        ...config.requestId == null ? {} : { request_id: config.requestId },
+        ...config.requestId == null ? {} : { request_id: config.requestId, request_receipt_version: 2 },
       })
     }
     // A live Agent failure fails the run unless a later turn/end records a
