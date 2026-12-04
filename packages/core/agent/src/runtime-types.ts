@@ -38,6 +38,8 @@ export interface AgentOptions {
   reasoningEffort?: ReasoningEffortId | undefined
   /** Maximum output tokens for each conversation-model request. */
   maxTokens?: number
+  /** Keep pending inbox input in a stored Session when disposing this Agent. */
+  keepInboxOnDispose?: boolean
 }
 
 /** Options for {@link Agent.cancel}. */

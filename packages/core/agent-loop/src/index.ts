@@ -513,7 +513,7 @@ export class AgentLoop extends Service implements AgentFactory {
         /* v8 ignore next -- setup failure untracks this disposer before resolving without a machine. */
         if (machine !== undefined) {
           try {
-            machine.cancel({ kind: 'disposed' }, { keepInbox: !ready })
+            machine.cancel({ kind: 'disposed' }, { keepInbox: !ready || (stored !== undefined && agentOptions.keepInboxOnDispose === true) })
           } catch (error: unknown) {
             failures.push(error)
           }

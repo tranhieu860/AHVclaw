@@ -123,6 +123,8 @@ Retries retain their assembly and `ToolStep`; later source changes wait for the 
 
 The loop sends immutable requests with live cancellation and reuses freeze evidence for frozen identities; [agent-loop](../packages/core/agent-loop/README.md) owns construction and cancellation causes.
 
+Before a model step with a recoverable inbox input contacts the provider, the loop flushes that input and its Session events.
+
 The tool batch flushes each recorded call before dispatch. Failed steps [record missing tool results](../packages/core/agent-loop/README.md#understand-the-implementation). Resume leaves the interrupted turn's claim stopped when a recorded call has an unknown outcome. Recovered claims carry their confirmed tool results into the next model step and reuse those results if the model emits the same call again.
 
 Details: the [sequence diagram](agent-lifecycle.md), the [tool pipeline](tool-execution-pipeline.md) behind [`ctx.tools.execute()`](subsystems/tools.md), and [cancellation and error recovery](subsystems/core.md#the-agent-handle).

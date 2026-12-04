@@ -527,6 +527,7 @@ export class ApiSessionAgentController {
       get provider() { return defaults.currentSelection().provider },
       get model() { return defaults.currentSelection().model },
       get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+      keepInboxOnDispose: this.releaseIdleWriters,
     }
   }
 

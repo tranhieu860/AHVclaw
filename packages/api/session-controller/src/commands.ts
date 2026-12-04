@@ -6,6 +6,7 @@ import { continuationProjectionDefinition, type ContinuationState } from './cont
 
 import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
@@ -91,7 +92,8 @@ export class SessionCommandController {
   private readonly promptReceipts = new WeakMap<Session, {
     offset: SessionLogOffset
     messages: Set<MessageId>
-    requests: Set<SessionRequestId>
+    requests: Map<SessionRequestId, UserMessage>
+    logged: Set<MessageId>
   }>()
 
   private continuation!: ProjectionHandle<ContinuationState>
@@ -345,6 +347,41 @@ export class SessionCommandController {
     return this.agents.admitPrompt(request.sessionId, () => this.admitPrompt(request, source))
   }
 
+  /**
+   * Admit or wake one receipt-backed queue input within the Session writer.
+   * @param request - one text prompt with a stable Request ID.
+   * @param source - authenticated caller metadata persisted on its input.
+   * @returns acceptance after the inbox and receipt are flushed.
+   */
+  promptDurable(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+    const part = request.content[0]
+    if (request.mode !== 'queue' || request.content.length !== 1 || part?.type !== 'text' || !part.text.trim()) {
+      throw new RemoteError('gateway/bad-request', 'durable prompt requires one queued text part', {})
+    }
+    return this.agents.admitPrompt(request.sessionId, async () => {
+      const agent = await this.resolveAgent(request.sessionId)
+      const receipts = this.readPromptReceipts(agent.session)
+      const previous = receipts.requests.get(request.requestId)
+      const matches = (message: UserMessage) => isDeepStrictEqual(message.source, source)
+        && isDeepStrictEqual(message.content, [part])
+      const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep]
+      const queued = previous === undefined ? undefined : pending.find(message => message.id === previous.id)
+      if ((previous !== undefined && !matches(previous)) || (queued !== undefined && !matches(queued))) {
+        throw new RemoteError('session/prompt-reconcile', 'prompt receipt has a different payload or caller', { reason: 'PAYLOAD_MISMATCH' })
+      }
+      // Waking an idle driver may execute every pending input. Older writers
+      // may have contacted a provider before their input appeared in history.
+      if ((previous === undefined || queued !== undefined) && agent.status === 'idle'
+        && pending.some(message => message.id !== queued?.id || receipts.logged.has(message.id))) {
+        throw new RemoteError('session/prompt-reconcile', 'inbox contains input requiring reconciliation', { reason: 'INTERRUPTED_INPUT' })
+      }
+      if (previous !== undefined) return this.confirmPrompt(agent, request.requestId)
+      agent.send(createUserMessage({ content: [part], source }), 'next-turn', false)
+      await this.ctx.sessions.flush(agent.session)
+      return this.confirmPrompt(agent, request.requestId)
+    })
+  }
+
   private async admitPrompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return this.confirmPrompt(agent, request.requestId)
@@ -428,17 +465,22 @@ export class SessionCommandController {
     return { accepted: true }
   }
 
-  /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
   private hasPromptRequest(session: Session, requestId: SessionRequestId): boolean {
+    return this.readPromptReceipts(session).requests.has(requestId)
+  }
+
+  /** Recover first acceptance and previously logged inputs from unseen entries. */
+  private readPromptReceipts(session: Session) {
     let receipts = this.promptReceipts.get(session)
     if (receipts === undefined) {
-      receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Set() }
+      receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Map(), logged: new Set() }
       this.promptReceipts.set(session, receipts)
     }
     if (receipts.offset !== session.seq) {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing prompt retry history read, retained for acceptance recovery.
       for (const event of session.snapshotEvents(receipts.offset)) {
         if (event.type !== 'agent/inbox/spliced' && event.type !== 'user/message') continue
+        if (event.type === 'user/message') receipts.logged.add(event.data.id)
         const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted : [event.data]
         for (const message of messages) {
           if (receipts.messages.has(message.id)) continue
@@ -446,12 +488,13 @@ export class SessionCommandController {
           // A copied input is not a new request in the child, even if later reinserted there.
           if (event.seq < session.inheritedEventCount) continue
           const source = message.source
-          if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) receipts.requests.add(source.rpcId)
+          if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source
+            && !receipts.requests.has(source.rpcId)) receipts.requests.set(source.rpcId, message)
         }
       }
       receipts.offset = session.seq
     }
-    return receipts.requests.has(requestId)
+    return receipts
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {

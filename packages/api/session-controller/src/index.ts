@@ -467,6 +467,26 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
+   * Admit or recover a text request under its original Session, ID and payload.
+   * @param request - one queued text part and its stable identity.
+   * @param signal - caller cancellation before admission begins.
+   * @returns inbox acceptance, independent of turn completion and external delivery.
+   */
+  @Remote('promptDurable')
+  promptDurable(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
+    signal.throwIfAborted()
+    if (request.clientTimeZone !== undefined) {
+      throw new RemoteError('gateway/bad-request', 'durable prompt does not accept a clientTimeZone', {})
+    }
+    const principal = principalOf(this.ctx.invocation)
+    return this.commands.promptDurable(request, {
+      kind: 'user',
+      rpcId: request.requestId,
+      ...(principal === undefined ? {} : { principal }),
+    })
+  }
+
+  /**
    * Read one image from the attachment store after gateway authorization.
    * @param request - image reference and gateway permission scope; Session existence is not checked.
    * @returns the durable attachment reference and base64-encoded bytes.

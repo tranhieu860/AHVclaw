@@ -472,8 +472,14 @@ export class ReactLoopAgent implements Agent {
       if (context !== undefined && !contextAdmitted) {
         this.session.append('user/message', context, { surfaceOp: 'append' })
       }
+      const flushInput = firstAttempt && decision.messages.some(recoverableInput)
       firstAttempt = false
       const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)
+      if (flushInput) {
+        // Recovery can distinguish a queued receipt from an interrupted model input.
+        await this.ctx.sessions.flush(this.session)
+        signal.throwIfAborted()
+      }
       const live = new AssistantStreamAttempt(
         this.session.id,
         ++this.assistantAttemptCounter,

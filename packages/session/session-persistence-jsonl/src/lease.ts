@@ -31,6 +31,7 @@
 import { mkdir, open, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { tryLockExclusive, tryLockShared } from '@deepseek-ai/node-addon-system/flock'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -101,33 +102,41 @@ export class SessionWriteLease {
       return new SessionWriteLease({ kind: 'win32', handle })
     }
     /* v8 ignore stop */
-    // Bounded retry: locking an inode a releasing creator just unlinked (or a
-    // recreated path) re-opens the fresh file; steady state needs one pass.
+    // The same three attempts cover inode replacement and transient readers.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const handle = await open(path, createLockFile ? 'w' : 'r')
+      let readers = false
       try {
         try {
           if (createLockFile) await tryLockExclusive(handle.fd)
           else await tryLockShared(handle.fd)
         } catch (error: unknown) {
-          if (isLockContention(error)) throw new SessionAlreadyOwnedError(id)
-          throw error
+          if (!isLockContention(error)) throw error
+          if (!createLockFile || attempt === 2) throw new SessionAlreadyOwnedError(id)
+          try {
+            await tryLockShared(handle.fd)
+            readers = true
+          } catch (sharedError: unknown) {
+            if (isLockContention(sharedError)) throw new SessionAlreadyOwnedError(id)
+            throw sharedError
+          }
         }
-        const held = await handle.stat({ bigint: true })
-        const current = await stat(path, { bigint: true }).catch((error: unknown) => {
-          if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
-          throw error
-        })
-        if (current !== undefined && current.ino === held.ino && current.dev === held.dev) {
-          return new SessionWriteLease({ kind: 'posix', handle })
+        if (!readers) {
+          const held = await handle.stat({ bigint: true })
+          const current = await stat(path, { bigint: true }).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+            throw error
+          })
+          if (current !== undefined && current.ino === held.ino && current.dev === held.dev) {
+            return new SessionWriteLease({ kind: 'posix', handle })
+          }
         }
       } catch (error: unknown) {
         await handle.close()
         throw error
       }
-      // The locked inode is no longer the file at the lock path: start over
-      // against whatever now stands there.
       await handle.close()
+      if (readers) await sleep(10)
     }
     if (!createLockFile) throw new Error(`session "${id}": lock file changed during the write availability check`)
     throw new SessionAlreadyOwnedError(id)

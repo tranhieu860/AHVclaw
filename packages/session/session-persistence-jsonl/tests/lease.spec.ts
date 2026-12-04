@@ -303,7 +303,7 @@ describe('cross-process write lock', () => {
     await expect(backend.open(brandString<SessionId>('flock-blocked'), 'write')).rejects.toThrow(/EACCES/)
   })
 
-  it.skipIf(process.platform === 'win32')('maps the EWOULDBLOCK contention spelling to already-owned', async () => {
+  it.skipIf(process.platform === 'win32')('retries EWOULDBLOCK when a shared probe excludes a live writer', async () => {
     const root = await freshRoot()
     const backend = await mount(root)
     const writer = await backend.create(meta('win-contended'))
@@ -312,7 +312,8 @@ describe('cross-process write lock', () => {
 
     // Some libcs spell flock(2) contention EWOULDBLOCK rather than EAGAIN.
     refuse.flockBusy = true
-    await expect(backend.open(brandString<SessionId>('win-contended'), 'write')).rejects.toBeInstanceOf(SessionAlreadyOwnedError)
+    const reopened = await backend.open(brandString<SessionId>('win-contended'), 'write')
+    await reopened.close()
   })
 
   it.skipIf(process.platform === 'win32')('surfaces a lock-path stat refusal from the inode verification', async () => {
