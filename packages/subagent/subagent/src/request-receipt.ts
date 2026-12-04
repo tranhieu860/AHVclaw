@@ -1,6 +1,6 @@
 /** Recover a caller's answer from the same Session after its delegated work settles. @module */
 
-import { interruptedToolOutcome, requestReceipt, type SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
+import { interruptedToolOutcome, isRequestInputSource, requestReceipt, type SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
 import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -104,7 +104,7 @@ export function followDelegatedAttempt(
     linkChild(event, waiting)
     for (const { id, source } of claimed(event)) {
       if (inputId !== undefined && id !== inputId) {
-        if (source.kind === 'user' || source.kind === 'retry') {
+        if (isRequestInputSource(source)) {
           return { attempt: undefined, waitingFor: new Map(), problem: 'interrupted' }
         }
         if (source.kind === 'agent-message' || source.kind === 'subagent-settled') {
@@ -143,7 +143,7 @@ export function followDelegatedAttempt(
     }
     for (const { id, source, content } of claimed(event)) {
       if (start === undefined) continue
-      if ((source.kind === 'user' || source.kind === 'retry')
+      if (isRequestInputSource(source)
           && (inputId !== undefined ? id !== inputId : !retried.has(start))) foreignInput = true
       if (source.kind !== 'subagent-settled' && source.kind !== 'agent-message') continue
       const input = waiting.get(source.senderSessionId)

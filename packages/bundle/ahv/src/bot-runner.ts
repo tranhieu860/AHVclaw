@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { installModelSelection, interruptedToolOutcome, requestIdOf, type Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, interruptedToolOutcome, isRequestInputSource, requestIdOf, type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -407,7 +407,7 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         const requestId = config.requestId
         if (config.requestReceiptV2 === true && requestId != null) {
           const otherUser = (message: Parameters<typeof requestIdOf>[0]) =>
-            (message.source.kind === 'user' || message.source.kind === 'retry') && requestIdOf(message) !== requestId
+            isRequestInputSource(message.source) && requestIdOf(message) !== requestId
           if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(otherUser)) {
             throw new Error(`session "${agent.id}" has another pending input`)
           }

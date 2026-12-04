@@ -43,7 +43,7 @@ describe('bot-runner resume', () => {
       status: 'idle',
       model: { select: () => { effects.push('select') } },
       whenIdle: () => Promise.resolve(),
-      followup: () => { prompted = true },
+      followup: () => { effects.push('prompt'); prompted = true },
     }
     const before = { stdout: internals.stdout, stderr: internals.stderr }
     let code: number
@@ -135,7 +135,8 @@ describe('bot-runner resume', () => {
     const { rows, prompted, effects } = await run(join(directory(), 'gone'), true, active)
     expect(prompted).toBe(true)
     expect(rows[0]).toMatchObject({ type: 'session_meta', cwd: active })
-    expect(effects).toEqual(['read', 'preflight', 'resume', 'ensure', 'select'])
+    // Resume checks the persisted tool outcome before sending the next prompt.
+    expect(effects).toEqual(['read', 'preflight', 'resume', 'ensure', 'select', 'read', 'prompt'])
   })
 
   it('reports the original directory when recovery switches back to it', async () => {
@@ -186,7 +187,7 @@ describe('bot-runner resume', () => {
       const { rows, code, effects, prompted } = await run(original, true, undefined, root, { ctx, session })
       if (exists) {
         expect(rows[0], JSON.stringify(rows)).toMatchObject({ type: 'session_meta', cwd: active })
-        expect(effects).toEqual(['read', 'preflight', 'resume', 'ensure', 'select'])
+        expect(effects).toEqual(['read', 'preflight', 'resume', 'ensure', 'select', 'read', 'prompt'])
         expect(prompted).toBe(true)
       } else {
         expect(rows).toEqual([expect.objectContaining({ type: 'error', reason: 'session_dir_missing', message: expect.stringContaining(active) })])

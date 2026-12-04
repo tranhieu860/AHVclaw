@@ -9,6 +9,15 @@ export function requestIdOf(message: UserMessage): string | undefined {
   if ('rpcId' in source && typeof source.rpcId === 'string') return source.rpcId
 }
 
+/**
+ * Identify human input in a live message or persisted receipt.
+ * The Web controller declares the retry source in its own project, but logs
+ * also carry that source when read by callers without the controller.
+ */
+export function isRequestInputSource(source: { readonly kind: string }): boolean {
+  return source.kind === 'user' || source.kind === 'retry'
+}
+
 export interface SessionRequestReceipt {
   readonly message: UserMessage
   /** Last settled attempt, including its answer, on this specific Session. */
