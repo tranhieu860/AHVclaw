@@ -5,6 +5,7 @@ import { getSystemErrorName } from 'node:util'
 
 interface FlockBinding {
   tryLock(fd: number, callback: (errno: number) => void): void
+  tryLockShared(fd: number, callback: (errno: number) => void): void
 }
 
 let binding: FlockBinding | undefined
@@ -44,8 +45,23 @@ function loadBinding(): FlockBinding {
  *   platforms, and addon loading failures reject; importing alone does not load it.
  */
 export async function tryLockExclusive(fd: number): Promise<void> {
+  await tryLock(fd, 'tryLock')
+}
+
+/**
+ * Attempt a shared, nonblocking POSIX flock. Shared holders coexist and
+ * conflict with exclusive holders. The descriptor and errors have the same
+ * contract as {@link tryLockExclusive}.
+ * @param fd - Open file descriptor to lock; ownership remains with the caller.
+ * @returns A promise resolving to void on acquisition.
+ */
+export async function tryLockShared(fd: number): Promise<void> {
+  await tryLock(fd, 'tryLockShared')
+}
+
+async function tryLock(fd: number, operation: keyof FlockBinding): Promise<void> {
   const errno = await new Promise<number>((resolve) => {
-    loadBinding().tryLock(fd, resolve)
+    loadBinding()[operation](fd, resolve)
   })
   if (errno === 0) return
   const code = getSystemErrorName(-errno)

@@ -88,6 +88,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 vi.mock('@deepseek-ai/node-addon-system/flock', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@deepseek-ai/node-addon-system/flock')>()
   return {
+    ...actual,
     tryLockExclusive: async (fd: number): Promise<void> => {
       if (refuse.flock) {
         refuse.flock = false
@@ -189,6 +190,23 @@ describe('cross-process write lock', () => {
     const reopened = await second.open(brandString<SessionId>('excluded'), 'write')
     await reopened.append([{ type: 'turn/start', seq: SessionSeq(2), time: 3, data: { turn: 2 } }])
     await reopened.close()
+  })
+
+  it.skipIf(process.platform === 'win32')('allows concurrent availability checks after the writer closes', async () => {
+    const root = await freshRoot()
+    const first = await mount(root)
+    const second = await mount(root)
+    const header = meta('availability')
+    const writer = await first.create(header)
+    await writer.flush()
+    await expect(second.assertWriteAvailable?.(header.id)).rejects.toBeInstanceOf(SessionAlreadyOwnedError)
+    await writer.close()
+
+    for (let pair = 0; pair < 12; pair += 1) {
+      await Promise.all([first.assertWriteAvailable?.(header.id), second.assertWriteAvailable?.(header.id)])
+    }
+    const next = await second.open(header.id, 'write')
+    await next.close()
   })
 
   it.skipIf(process.platform === 'win32')('removing the lock file forfeits a wedged holder: a fresh inode admits a successor', async () => {

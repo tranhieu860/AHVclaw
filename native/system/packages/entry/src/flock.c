@@ -1,5 +1,5 @@
 /*
- * Node-API v8 binding for asynchronous flock(LOCK_EX | LOCK_NB).
+ * Node-API v8 binding for asynchronous nonblocking POSIX flock.
  * The caller owns fd through completion; this module never opens, duplicates,
  * closes, or explicitly unlocks it. The callback receives zero or a positive
  * errno; JavaScript owns the promise and syscall error construction.
@@ -17,6 +17,7 @@ typedef struct {
   napi_async_work work;
   napi_async_cleanup_hook_handle cleanup;
   int fd;
+  int operation;
   int error;
   bool closing;
 } lock_request;
@@ -55,7 +56,7 @@ static napi_value throw_setup_error(napi_env env, napi_status status,
 static void execute_lock(napi_env env, void *data) {
   (void)env;
   lock_request *request = data;
-  request->error = flock(request->fd, LOCK_EX | LOCK_NB) == 0 ? 0 : errno;
+  request->error = flock(request->fd, request->operation | LOCK_NB) == 0 ? 0 : errno;
 }
 
 static void complete_lock(napi_env env, napi_status status, void *data) {
@@ -97,7 +98,8 @@ static napi_value try_lock(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value argv[2];
   double fd;
-  napi_status status = napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  void *operation;
+  napi_status status = napi_get_cb_info(env, info, &argc, argv, NULL, &operation);
   if (status != napi_ok) {
     return throw_setup_error(env, status, "Cannot read flock arguments");
   }
@@ -123,6 +125,7 @@ static napi_value try_lock(napi_env env, napi_callback_info info) {
   }
   request->env = env;
   request->fd = (int)fd;
+  request->operation = *(const int *)operation;
 
   status = napi_create_reference(env, argv[1], 1, &request->callback);
   if (status != napi_ok) {
@@ -153,11 +156,17 @@ static napi_value try_lock(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-NAPI_MODULE_INIT() {
+static napi_status export_lock(napi_env env, napi_value exports, const char *name, int *operation) {
   napi_value function;
-  if (napi_create_function(env, "tryLock", NAPI_AUTO_LENGTH, try_lock,
-                           NULL, &function) != napi_ok ||
-      napi_set_named_property(env, exports, "tryLock", function) != napi_ok) {
+  napi_status status = napi_create_function(env, name, NAPI_AUTO_LENGTH, try_lock, operation, &function);
+  return status == napi_ok ? napi_set_named_property(env, exports, name, function) : status;
+}
+
+NAPI_MODULE_INIT() {
+  static int exclusive = LOCK_EX;
+  static int shared = LOCK_SH;
+  if (export_lock(env, exports, "tryLock", &exclusive) != napi_ok ||
+      export_lock(env, exports, "tryLockShared", &shared) != napi_ok) {
     return NULL;
   }
   return exports;

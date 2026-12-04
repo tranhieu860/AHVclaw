@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { tryLockExclusive } from '../packages/entry/lib/flock.js';
+import { tryLockExclusive, tryLockShared } from '../packages/entry/lib/flock.js';
 import { loadFlockBinding } from './fixtures/flock-binding.js';
 
 const posix = process.platform === 'linux' || process.platform === 'darwin';
@@ -202,6 +202,21 @@ test('separate opens of one file contend', nativeOnly, async (t) => {
   const contender = scope.open();
   await tryLockExclusive(owner.fd);
   await assert.rejects(tryLockExclusive(contender.fd), busy);
+});
+
+test('shared holders coexist and exclude an exclusive holder', nativeOnly, async (t) => {
+  const scope = resources(t);
+  const first = scope.open();
+  const second = scope.open();
+  const writer = scope.open();
+  await Promise.all([tryLockShared(first.fd), tryLockShared(second.fd)]);
+  await assert.rejects(tryLockExclusive(writer.fd), busy);
+  first.close();
+  await assert.rejects(tryLockExclusive(writer.fd), busy);
+  second.close();
+  await tryLockExclusive(writer.fd);
+  const observer = scope.open();
+  await assert.rejects(tryLockShared(observer.fd), busy);
 });
 
 test('different files can be locked concurrently', nativeOnly, async (t) => {

@@ -13,8 +13,17 @@ export function tryLockExclusive(_fd: number): Promise<void> {
   return Promise.resolve()
 }
 
+/**
+ * Grant a shared-lock request in the single-process worker.
+ * @param _fd - file descriptor (unused).
+ * @returns an already-fulfilled promise.
+ */
+export function tryLockShared(_fd: number): Promise<void> {
+  return Promise.resolve()
+}
+
 /** CommonJS interop marker for the worker module loader. */
 export const __esModule = true
 
 /** The native flock API used by the JSONL backend. */
-export default { tryLockExclusive }
+export default { tryLockExclusive, tryLockShared }

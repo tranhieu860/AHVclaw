@@ -31,7 +31,7 @@
 import { mkdir, open, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
+import { tryLockExclusive, tryLockShared } from '@deepseek-ai/node-addon-system/flock'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { acquireLockHandleWin32, releaseLockHandleWin32 } from './win32.ts'
@@ -61,7 +61,7 @@ export class SessionWriteLease {
   private constructor(private readonly held: HeldLock) {}
 
   /**
-   * Check the same kernel lock as a write open without creating a lock file.
+   * Check for a writer without creating a lock file. POSIX probes take compatible shared locks.
    * @param dir - the stored Session's artifact directory.
    * @param id - the session the lock guards, for error identities.
    * @returns resolves when the lock was absent or could be acquired and released.
@@ -104,10 +104,11 @@ export class SessionWriteLease {
     // Bounded retry: locking an inode a releasing creator just unlinked (or a
     // recreated path) re-opens the fresh file; steady state needs one pass.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const handle = await open(path, createLockFile ? 'w' : 'r+')
+      const handle = await open(path, createLockFile ? 'w' : 'r')
       try {
         try {
-          await tryLockExclusive(handle.fd)
+          if (createLockFile) await tryLockExclusive(handle.fd)
+          else await tryLockShared(handle.fd)
         } catch (error: unknown) {
           if (isLockContention(error)) throw new SessionAlreadyOwnedError(id)
           throw error
