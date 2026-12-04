@@ -22,6 +22,7 @@ import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { APPROVAL_POLICIES, setApprovalPolicy, type ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionLogOffset, SessionOrigin } from '@deepseek-ai/dsh-session'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 // Empty type imports carry the loader Context merge for the settlement await,
@@ -384,13 +385,17 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
   const subagents = ctx.get('subagents')
   const releaseRequestTree = requestId === undefined ? undefined : subagents?.retainRequestTree(agent)
-  const readState = async () => {
+  const readState = async (): Promise<{
+    receipt?: DelegatedRequestReceipt | undefined
+    problem?: 'interrupted' | typeof TOOL_OUTCOME_UNKNOWN | undefined
+  }> => {
     if (requestId === undefined && config.sessionId === undefined) return {}
     const query = ctx.get('sessionQuery')
     if (query === undefined) throw new Error('headless --request-id requires Session history reads')
     using observation = await query.observeSession(sessionId, { projectionMode: 'none' })
     if (requestId === undefined) {
-      return { uncertainty: interruptedToolOutcome(observation.events, observation.inheritedEventCount) }
+      return { problem: interruptedToolOutcome(observation.events, observation.inheritedEventCount) === undefined
+        ? undefined : TOOL_OUTCOME_UNKNOWN }
     }
     const initial = requestReceipt(observation.events, observation.inheritedEventCount, requestId)
     let receipt: DelegatedRequestReceipt | undefined = initial === undefined ? undefined : { ...initial, waitingFor: new Map() }
@@ -398,7 +403,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
       const { delegatedRequestReceipt } = await import('@deepseek-ai/dsh-subagent')
       receipt = delegatedRequestReceipt(observation.events, observation.inheritedEventCount, requestId)
     }
-    return { receipt, uncertainty: interruptedToolOutcome(receipt?.attempt ?? []) }
+    return { receipt, problem: interruptedToolOutcome(receipt?.attempt ?? []) === undefined ? receipt?.problem : TOOL_OUTCOME_UNKNOWN }
   }
   if (requestId !== undefined) await sessions.flush(agent.session)
   const firstSeq = agent.session.seq
@@ -425,14 +430,19 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
       foldFailure = { error }
     }
   })
+  const stopReceipt = async (problem: 'interrupted' | typeof TOOL_OUTCOME_UNKNOWN) => {
+    await sessions.flush(agent.session)
+    projection?.finish('', { kind: 'interrupted' })
+    io.stderr.write(problem === TOOL_OUTCOME_UNKNOWN
+      ? 'dsh: TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.\n'
+      : 'dsh: The delegated input has no confirmed response.\n')
+    io.exit(1)
+  }
   try {
     try {
-      const { receipt, uncertainty } = await readState()
-      if (uncertainty !== undefined) {
-        await sessions.flush(agent.session)
-        projection?.finish('', uncertainty.data.reason)
-        io.stderr.write('dsh: TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.\n')
-        io.exit(1)
+      const { receipt, problem } = await readState()
+      if (problem !== undefined) {
+        await stopReceipt(problem)
         return
       }
       const terminal = receipt?.attempt?.at(-1)
@@ -469,6 +479,10 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
         if (agent.session.seq === before && (state.receipt?.waitingFor.size ?? 0) > 0) {
           throw new Error('request subagent settlement could not be recovered')
         }
+      }
+      if (state.problem !== undefined) {
+        await stopReceipt(state.problem)
+        return
       }
       if (state.receipt?.attempt === undefined && failure !== undefined) throw failure.error
       outcome.started = false

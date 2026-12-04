@@ -39,6 +39,8 @@ agent 会完成该任务，把提供方的每个非空推理（reasoning）增�
 { echo "Summarize these changes:"; git diff --stat; } | dsh --profile headless
 ```
 
+要使调用可重试，请传入 `--request-id ID` 并保存 `--json` 返回的 Session ID。使用相同的 Session ID 和请求 ID 获取该请求及其委派工作的结果，或恢复其中断的输入。如果请求自身或委派工具调用的结果未知，运行器报告 `TOOL_OUTCOME_UNKNOWN` 并以退出码 1 停止。如果后续交付复用了同一个子代理，而原输入的响应无法确认，原请求也返回中断。
+
 任务与运行选项使用以下设置：
 
 | 字段 | 默认值 | 含义 |

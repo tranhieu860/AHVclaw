@@ -76,6 +76,7 @@ import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
+import type { DelegatedInput } from './request-work.ts'
 
 export type {} from './catalog.ts'
 export { delegatedRequestReceipt, type DelegatedRequestReceipt } from './request-receipt.ts'
@@ -383,9 +384,9 @@ export class SubagentRuntime extends TypertRemoteService {
   /**
    * Restore and join work that still owes the parent a settlement notice.
    * @param root - exact live CLI Agent.
-   * @param waiting - child ids and the parent offsets that linked them.
+   * @param waiting - child ids and their recorded inbox admissions.
    */
-  async continueRequestTree(root: Agent, waiting: ReadonlyMap<SessionId, number>): Promise<void> {
+  async continueRequestTree(root: Agent, waiting: ReadonlyMap<SessionId, DelegatedInput>): Promise<void> {
     await this.requireManager().continueRequestTree(root, waiting)
   }
 

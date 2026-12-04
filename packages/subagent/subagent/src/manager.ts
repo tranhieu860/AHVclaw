@@ -11,12 +11,12 @@ import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
-import { interruptedToolOutcome, requestReceipt } from '@deepseek-ai/dsh-agent'
+import { interruptedToolOutcome, messageReceipt, requestReceipt } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentOptions, CreateAgentOptions, ModelSelection, SessionRequestReceipt } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset, interruptedTurnClosers } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, TOOL_OUTCOME_UNKNOWN, interruptedTurnClosers } from '@deepseek-ai/dsh-session'
 import type { Session, SessionId, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
@@ -51,6 +51,8 @@ import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import { AssistantOutputFold } from './assistant-output.ts'
 import { followDelegatedAttempt } from './request-receipt.ts'
+import { answersDelivery, trackClaims } from './request-work.ts'
+import type { DelegatedInput, DelegatedRequestProblem } from './request-work.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
 
 /** Inputs shared by model steering and human prompt delivery. */
@@ -60,6 +62,7 @@ type ChildDeliveryOptions = {
   readonly signal: AbortSignal
   /** Recheck the original model caller at final inbox admission. */
   readonly authorize?: () => void
+  readonly sender?: Agent
   /** Record successful inbox admission before another asynchronous operation can intervene. */
   readonly onAccepted?: () => void
 }
@@ -322,17 +325,23 @@ export class SubagentManager {
   }
 
   /** Restore only the branches that owe a receipt, then join their live work. */
-  async continueRequestTree(parent: Agent, waiting: ReadonlyMap<SessionId, number>): Promise<void> {
+  async continueRequestTree(parent: Agent, waiting: ReadonlyMap<SessionId, DelegatedInput>): Promise<DelegatedRequestProblem | undefined> {
     const root = this.rootOf(parent)
-    for (const [childId, linkedAt] of waiting) {
-      await this.locks.run(childId, async () => {
+    for (const [childId, linked] of waiting) {
+      const problem = await this.locks.run(childId, async (): Promise<DelegatedRequestProblem | undefined> => {
+        const stop = (kind: DelegatedRequestProblem): DelegatedRequestProblem => {
+          parent.session.append('subagent/request-work', {
+            kind, childId, ...linked.messageId === undefined ? {} : { messageId: linked.messageId },
+          })
+          return kind
+        }
         const resident = this.resident.get(childId)
         if (resident !== undefined) {
           this.wakePendingInput(resident)
           return
         }
         const queuedNotice = [...parent.inbox.nextTurn, ...parent.inbox.nextStep].find(message =>
-          message.source.kind === 'subagent-settled' && message.source.senderSessionId === childId)
+          message.source.kind === 'subagent-settled' && answersDelivery(message.source, childId, linked))
         if (queuedNotice !== undefined) {
           if (parent.status === 'idle') {
             parent.send(queuedNotice, parent.inbox.nextTurn.includes(queuedNotice) ? 'next-turn' : 'next-step', true)
@@ -341,8 +350,8 @@ export class SubagentManager {
         }
         // A live settlement may have reached the parent's log since the caller read its receipt.
         using current = await this.requireSessionQuery().observeSession(parent.id, { projectionMode: 'none' })
-        if (current.events.some(event => event.seq > linkedAt && event.type === 'user/message'
-          && event.data.source.kind === 'subagent-settled' && event.data.source.senderSessionId === childId)) {
+        if (current.events.some(event => event.seq > linked.seq && event.type === 'user/message'
+          && event.data.source.kind === 'subagent-settled' && answersDelivery(event.data.source, childId, linked))) {
           const terminal = current.events.at(-1)
           if (terminal?.type !== 'turn/end' || terminal.data.reason.kind !== 'interrupted') return
         }
@@ -353,23 +362,45 @@ export class SubagentManager {
           throw new SubagentError(`subagent "${childId}" does not belong to this request's parent`, 'UNAUTHORIZED')
         }
         const events = [...source.events, ...interruptedTurnClosers(source.events)]
+        const selected = linked.messageId === undefined ? undefined
+          : messageReceipt(events, source.inheritedEventCount, linked.messageId)
+        if (linked.messageId !== undefined && selected === undefined) return stop('interrupted')
         const start = events.findLastIndex(event => event.type === 'turn/start' && event.seq >= source.inheritedEventCount)
-        const last = start < 0 ? [] : events.slice(start)
-        const { attempt, waitingFor } = followDelegatedAttempt(events, source.inheritedEventCount, last)
+        const last = selected === undefined ? (start < 0 ? [] : events.slice(start)) : selected.attempt ?? []
+        const { attempt, waitingFor, problem } = followDelegatedAttempt(
+          events, source.inheritedEventCount, selected?.earlierAttempts?.[0] ?? last,
+          selected?.earlierAttempts === undefined ? [] : [...selected.earlierAttempts.slice(1), last],
+        )
+        if (problem !== undefined) return stop(problem)
+        if (interruptedToolOutcome(attempt ?? []) !== undefined) return stop(TOOL_OUTCOME_UNKNOWN)
         const active = requireLocalActivation(await this.restoreTarget(root, childId, signal))
         try {
           const child = active.handle.agent
-          if (child.inbox.nextTurn.length + child.inbox.nextStep.length === 0) {
-            for (const event of attempt ?? []) foldLocalResult(active, event)
-            if (interruptedToolOutcome(attempt ?? []) !== undefined) {
-              active.failureAt = child.session.seq
-              active.diagnostic = 'TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result.'
-            } else if (start < 0) {
-              active.failureAt = child.session.seq
-              active.diagnostic = 'The delegated input could not be recovered from storage.'
+          const pending = [...child.inbox.nextTurn, ...child.inbox.nextStep]
+          if (selected !== undefined && (pending.some(input => input.id !== selected.message.id
+            && input.source.kind !== 'subagent-settled')
+            || (last.length === 0 && !pending.some(input => input.id === selected.message.id)))) {
+            await this.dispose(active)
+            return stop('interrupted')
+          }
+          if (pending.length === 0) {
+            if (start < 0) {
+              await this.dispose(active)
+              return stop('interrupted')
+            }
+            for (const event of attempt ?? []) foldLocalResult(active, event, false)
+          }
+          const input = selected?.message
+          if (input?.source.kind === 'agent-message' && input.source.delegatedAt !== undefined) {
+            active.delegatedInput = { id: input.id, at: input.source.delegatedAt }
+          }
+          if (waitingFor.size > 0) {
+            const nestedProblem = await this.continueRequestTree(child, waitingFor)
+            if (nestedProblem !== undefined) {
+              await this.dispose(active)
+              return stop(nestedProblem)
             }
           }
-          if (waitingFor.size > 0) await this.continueRequestTree(child, waitingFor)
           this.wakePendingInput(active)
           this.accept(active)
         } catch (error: unknown) {
@@ -377,6 +408,7 @@ export class SubagentManager {
           throw error
         }
       })
+      if (problem !== undefined) return problem
     }
     await this.waitForTreeWork(root, new Set(waiting.keys()))
   }
@@ -519,7 +551,7 @@ export class SubagentManager {
           spec.delivery !== 'caller'
             ? withResultDeliveryGuidance([...task.content])
             : [...task.content],
-          { source: task.source, signal, delivery: 'queue', authorize: () => { this.assertAdmitting(parent) } },
+          { source: task.source, signal, delivery: 'queue', sender: parent, authorize: () => { this.assertAdmitting(parent) } },
           ancestry.root,
           () => {
             this.assertAdmitting(parent)
@@ -682,10 +714,12 @@ export class SubagentManager {
     const root = this.rootOf(sender)
     if (sender.id === targetId) throw new SubagentError('send_message requires another agent in the subagent tree', 'UNAUTHORIZED')
     this.assertAdmitting(sender)
-    const message = createAgentMessage(sender, agentAddress(this.pathOf(sender, root), sender.id), content)
     const activation = this.resident.get(sender.id)
+    const replyTo = activation?.kind === 'local' && activation.ancestors.at(-1) === targetId
+      ? activation.delegatedInput?.id : undefined
+    const message = createAgentMessage(sender, agentAddress(this.pathOf(sender, root), sender.id), content, replyTo)
     return this.deliverToMember(root, targetId, [...message.content], {
-      signal: options.signal, delivery: 'steer', source: message.source,
+      signal: options.signal, delivery: 'steer', source: message.source, sender,
       authorize: () => { this.assertAdmitting(sender) },
       onAccepted: () => {
         if (activation?.kind === 'local' && activation.ancestors.at(-1) === targetId) {
@@ -1160,6 +1194,9 @@ export class SubagentManager {
         failureAt: undefined,
         poke: Promise.withResolvers<void>(),
         omitClosingText: false,
+        ...this.receiptRoots.has(root) ? {
+          claimedInputs: trackClaims({ 'next-turn': handle.agent.inbox.nextTurn, 'next-step': handle.agent.inbox.nextStep }),
+        } : {},
       }
     }
     const childId = resource.kind === 'local' ? resource.handle.agent.id : resource.run.id
@@ -1426,6 +1463,7 @@ export class SubagentManager {
       const message = createSettlementMessage(
         activation.childId, agentAddress(activation.path, activation.childId), terminal,
         activation.kind === 'local', activation.kind === 'local' && activation.omitClosingText,
+        activation.kind === 'local' ? activation.delegatedInput?.id : undefined,
       )
       if (this.closingTeardownFor(parent) !== undefined) {
         parent.inject(message)
@@ -1521,7 +1559,7 @@ export class SubagentManager {
           prior = requestReceipt(source.events, source.inheritedEventCount, requestId)
           if (activation.closing !== undefined) return { closing: activation.closing }
         }
-        const target = activation ?? await this.restoreTarget(root, childId, options.signal)
+        const target = activation ?? await this.restoreTarget(root, childId, options.signal, undefined, options.sender)
         const { handle: { agent } } = requireLocalActivation(target)
         if (prior !== undefined) {
           const id = prior.message.id
@@ -1569,10 +1607,11 @@ export class SubagentManager {
    * @param childId - durable continuable child Session id.
    * @param signal - cancellation through publication.
    * @param maintenanceSelection - choice being recorded; it also supplies the route of a child that has none.
+   * @param sender - Agent sending a new child input, when this restores a messaging target.
    * @returns the published Activation.
    */
   private async restoreTarget(
-    root: Agent, childId: SessionId, signal: AbortSignal, maintenanceSelection?: ModelSelection,
+    root: Agent, childId: SessionId, signal: AbortSignal, maintenanceSelection?: ModelSelection, sender?: Agent,
   ): Promise<Activation> {
     return this.trackStartup(root, signal, async (signal) => {
       using source = await this.observeContinuation(childId, signal)
@@ -1595,6 +1634,10 @@ export class SubagentManager {
         )
       }
       const { ancestors, path } = await this.resolveCreationAncestry(source, signal, root)
+      if (sender !== undefined && source.header.parentSession === sender.id && this.receiptRoots.has(root)) {
+        this.assertAdmitting(sender)
+        this.recordUnknownDelivery(sender, source)
+      }
       // Releasing a maintenance restoration cancels queued input, so leave pending input to an execution.
       const pending = source.projections?.values.inbox
       if (maintenanceSelection !== undefined && pending !== undefined
@@ -1668,6 +1711,25 @@ export class SubagentManager {
     }
   }
 
+  /** Preserve the earlier delivery's unknown outcome before admitting new child work. */
+  private recordUnknownDelivery(parent: Agent, child: SessionObservation): void {
+    const events = [...child.events, ...interruptedTurnClosers(child.events)]
+    if (interruptedToolOutcome(events, child.inheritedEventCount) === undefined) return
+    const start = events.findLastIndex(event => event.type === 'turn/start')
+    const claimed = trackClaims()
+    let delivery: { id: MessageId; at: SessionLogOffset } | undefined
+    for (const event of events) {
+      for (const { id, source } of claimed(event)) {
+        if (event.seq < start || source.kind !== 'agent-message' || source.senderSessionId !== parent.id
+          || source.delegatedAt === undefined) continue
+        if (source.delegatedAt >= (delivery?.at ?? -1)) delivery = { id, at: source.delegatedAt }
+      }
+    }
+    if (delivery !== undefined) parent.session.append('subagent/request-work', {
+      childId: child.header.id, kind: TOOL_OUTCOME_UNKNOWN, messageId: delivery.id,
+    })
+  }
+
   /** Build and submit one message across the final synchronous admission cutoff. */
   private submitAdmitted(
     activation: Activation,
@@ -1675,7 +1737,12 @@ export class SubagentManager {
     options: ChildDeliveryOptions,
     parent: Agent,
   ): MessageId {
-    const message = createUserMessage({ content, source: options.source })
+    const sender = options.sender
+    const tracked = options.source.kind === 'agent-message' && sender !== undefined
+      && activation.ancestors.at(-1) === sender.id && activation.delivery !== 'caller'
+      && this.receiptRoots.has(activation.root)
+    const source = tracked ? { ...options.source, delegatedAt: sender.session.seq } : options.source
+    const message = createUserMessage({ content, source })
     options.signal.throwIfAborted()
     options.authorize?.()
     this.assertAdmitting(parent)
@@ -1684,6 +1751,9 @@ export class SubagentManager {
     } finally {
       this.wake(activation)
     }
+    if (tracked) sender.session.append('subagent/request-work', {
+      kind: 'admitted', childId: activation.childId, messageId: message.id,
+    })
     options.onAccepted?.()
     return message.id
   }

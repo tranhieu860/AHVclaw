@@ -6,13 +6,17 @@
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
+import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SubagentResult } from './types.ts'
 
 /** Durable attribution for one model-authored message between Agents. */
 export interface AgentMessageSource {
   readonly kind: 'agent-message'
+  /** Parent log position at the admission of this direct-child input. */
+  readonly delegatedAt?: SessionLogOffset
+  /** Exact direct-parent input answered by a relay back to its sender. */
+  readonly replyTo?: MessageId
   /** A message another agent addressed to this one (`relay` context form). */
   readonly form: 'relay'
   /** Session id of the Agent whose tool call produced the message. */
@@ -28,6 +32,8 @@ export interface AgentMessageSource {
  */
 export interface SubagentSettledMessageSource {
   readonly kind: 'subagent-settled'
+  /** Exact direct-parent input answered by the child. */
+  readonly replyTo?: MessageId
   /** A runtime account shown without expanding the row (`notice` context form). */
   readonly form: 'notice'
   /** One-line account of how the child ended. */
@@ -45,33 +51,31 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-/** Build durable attribution for one Agent message. */
-function agentMessageSource(sender: Agent): AgentMessageSource {
-  return {
-    kind: 'agent-message',
-    form: 'relay',
-    senderSessionId: sender.id,
-  }
-}
-
 /**
  * Build the model-visible and durable representation of one Agent message.
  * @param sender - exact live Agent that authored the message.
  * @param senderName - the sender's model-facing name in its subagent tree.
  * @param content - model-visible message blocks supplied by the sender.
+ * @param replyTo - direct-parent input that this relay answers, when known.
  * @returns the durable user-message representation delivered to the recipient.
  */
 export function createAgentMessage(
   sender: Agent,
   senderName: string,
   content: ContentBlock[],
+  replyTo?: MessageId,
 ): ReturnType<typeof createUserMessage> {
   return createUserMessage({
     content: [
       { type: 'text' as const, text: `Agent ${senderName} sent a message: ` },
       ...content,
     ],
-    source: agentMessageSource(sender),
+    source: {
+      kind: 'agent-message',
+      form: 'relay',
+      senderSessionId: sender.id,
+      ...replyTo === undefined ? {} : { replyTo },
+    },
   })
 }
 
@@ -136,6 +140,7 @@ function settlementSummary(childName: string, stopReason: SubagentResult['stopRe
  * @param continuable - whether the child can accept another task.
  * @param omitClosingText - replace the closing text when the child's last action
  *   was a message to its direct parent.
+ * @param replyTo - direct-parent input that this settlement answers, when known.
  * @returns the durable user-message representation delivered to the parent.
  */
 export function createSettlementMessage(
@@ -144,6 +149,7 @@ export function createSettlementMessage(
   terminal: SubagentResult,
   continuable = true,
   omitClosingText = false,
+  replyTo?: MessageId,
 ): ReturnType<typeof createUserMessage> {
   const summary = settlementSummary(childName, terminal.stopReason, continuable)
   // Parent providers receive this notice as a user message and may reject
@@ -171,6 +177,7 @@ export function createSettlementMessage(
       summary: boundContextSummary(summary),
       stopReason: terminal.stopReason,
       senderSessionId: childId,
+      ...replyTo === undefined ? {} : { replyTo },
     },
   })
 }

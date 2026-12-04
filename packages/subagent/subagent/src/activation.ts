@@ -2,6 +2,7 @@
  * @module @deepseek-ai/dsh-subagent/activation
  */
 
+import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Agent, AgentHandle, ConsumedWorkFoldState } from '@deepseek-ai/dsh-agent'
 import { foldConsumedWorkForEvent } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -93,6 +94,11 @@ export type ActivationResource =
     /** Latest live failure not superseded by a later committed turn ending. */
     failureAt: SessionLogOffset | undefined
     diagnostic?: string
+    /** Latest consumed direct-parent delivery, retained across descendant continuations. */
+    delegatedInput?: { readonly id: MessageId; readonly at: SessionLogOffset } | undefined
+    /** Inbox claim reader for events emitted after this activation was published. */
+    readonly claimedInputs?: (event: SessionEvent) => readonly UserMessage[]
+
     /** Renewed when local settlement must recheck input. */
     poke: PromiseWithResolvers<void>
     /**
@@ -165,8 +171,19 @@ export function observeLocalFailure(activation: LocalActivation, wake: () => voi
  * its first one and stops; {@link captureLocalResult} rethrows it.
  * @param activation - the resident local execution that owns the child.
  * @param event - the child Session event just committed.
+ * @param live - whether this event follows the activation's initial inbox snapshot.
  */
-export function foldLocalResult(activation: LocalActivation, event: SessionEvent): void {
+export function foldLocalResult(activation: LocalActivation, event: SessionEvent, live = true): void {
+  if (live) {
+    for (const { id, source } of activation.claimedInputs?.(event) ?? []) {
+      if (source.kind === 'user') activation.delegatedInput = undefined
+      if (source.kind !== 'agent-message' || source.senderSessionId !== activation.ancestors.at(-1)) continue
+      if (source.delegatedAt === undefined) activation.delegatedInput = undefined
+      else if (source.delegatedAt >= (activation.delegatedInput?.at ?? -1)) {
+        activation.delegatedInput = { id, at: source.delegatedAt }
+      }
+    }
+  }
   if (activation.outputFailure === undefined) {
     try {
       activation.output.push(event)

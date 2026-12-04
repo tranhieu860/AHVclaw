@@ -29,12 +29,31 @@ export interface SessionRequestReceipt {
 export function requestReceipt(
   events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, requestId: string,
 ): SessionRequestReceipt | undefined {
+  return receiptForInput(events, inheritedEventCount, input => requestIdOf(input) === requestId)
+}
+
+/**
+ * Find the recorded receipt for an exact admitted inbox message.
+ * @param events - ordered Session history.
+ * @param inheritedEventCount - first event owned by the Session.
+ * @param messageId - stable identity of the admitted input.
+ * @returns the input and its recorded attempts, if available.
+ */
+export function messageReceipt(
+  events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, messageId: MessageId,
+): SessionRequestReceipt | undefined {
+  return receiptForInput(events, inheritedEventCount, input => input.id === messageId)
+}
+
+function receiptForInput(
+  events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, match: (input: UserMessage) => boolean,
+): SessionRequestReceipt | undefined {
   const queues: Record<'next-turn' | 'next-step', UserMessage[]> = { 'next-turn': [], 'next-step': [] }
   const inherited = new Set<MessageId>()
   let message: UserMessage | undefined
   const identify = (input: UserMessage, own: boolean): void => {
     if (!own) inherited.add(input.id)
-    else if (!inherited.has(input.id) && requestIdOf(input) === requestId) message ??= input
+    else if (!inherited.has(input.id) && match(input)) message ??= input
   }
   let attempt: readonly SessionEvent[] | undefined
   const earlierAttempts: Array<readonly SessionEvent[]> = []

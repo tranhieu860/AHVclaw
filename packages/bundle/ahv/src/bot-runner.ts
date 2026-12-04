@@ -20,7 +20,7 @@ import { installModelSelection, interruptedToolOutcome, type Agent } from '@deep
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { AHV_ROUTE, retiredReplacement } from './retired-models.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
@@ -458,15 +458,16 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         const uncertainty = config.requestId == null
           ? interruptedToolOutcome(events, reader.inheritedEventCount)
           : interruptedToolOutcome(receipt?.attempt ?? [])
-        return { receipt, uncertainty }
+        return { receipt, problem: uncertainty === undefined ? receipt?.problem : TOOL_OUTCOME_UNKNOWN }
       } finally {
         await reader.close()
       }
     }
-    const { receipt, uncertainty } = await readState()
-    if (uncertainty !== undefined) {
+    const stopReceipt = async (problem: 'interrupted' | typeof TOOL_OUTCOME_UNKNOWN) => {
       await sessions.flush(agent.session)
-      const message = 'TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.'
+      const message = problem === TOOL_OUTCOME_UNKNOWN
+        ? 'TOOL_OUTCOME_UNKNOWN: A prior tool call has no confirmed result. Verify its external state before submitting a new request.'
+        : 'The delegated input has no confirmed response.'
       if (config.output === 'jsonl') {
         emit(io, { type: 'turn_end', reason: 'stopped', usage: { input_tokens: 0, output_tokens: 0 } })
         emit(io, { type: 'error', code: 'tool_error', terminal: true, retry_after_sec: 0, message })
@@ -474,6 +475,10 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         io.stderr.write(message + '\n')
       }
       io.exit(1)
+    }
+    const { receipt, problem } = await readState()
+    if (problem !== undefined) {
+      await stopReceipt(problem)
       return
     }
     const terminal = receipt?.attempt?.at(-1)
@@ -506,6 +511,10 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
         if (agent.session.seq === before && (state.receipt?.waitingFor.size ?? 0) > 0) {
           throw new Error('request subagent settlement could not be recovered')
         }
+      }
+      if (state.problem !== undefined) {
+        await stopReceipt(state.problem)
+        return
       }
       if (state.receipt?.attempt === undefined && failure !== undefined) throw failure.error
       turnState.lastTurnEndReason = null
