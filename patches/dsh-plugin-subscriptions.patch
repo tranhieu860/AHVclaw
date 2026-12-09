@@ -62,19 +62,22 @@ diff --git a/lib/auth/store.d.ts b/lib/auth/store.d.ts
 diff --git a/lib/index.d.ts b/lib/index.d.ts
 --- a/lib/index.d.ts
 +++ b/lib/index.d.ts
-@@ -87,3 +87,11 @@ export declare const Config: z<Config>;
+@@ -87,3 +87,13 @@ export declare const Config: z<Config>;
   */
  export declare function presentedVersion(cache: Pick<NpmCliVersionCache, 'resolve' | 'current'>, waitMs?: number): () => Promise<CliVersion | undefined>;
  export declare function apply(ctx: Context, config: Config): void;
 +
-+/** Bounded catalog discovery exposed only in the AHV one-shot listing process. */
++/** Subscription catalog services used by the AHV CLI. */
 +declare module '@deepseek-ai/cordis' {
 +    interface Context {
++        /** Chat candidates and whether every Antigravity account can establish absence. */
++        subscriptionsAntigravityCatalog?: () => Promise<{ models: readonly import('@deepseek-ai/dsh-llm').LlmModelInfo[]; complete: boolean }>;
 +        /** Refresh authenticated stale catalogs, preserving saved snapshots on failure. */
 +        subscriptionsCatalogRefresh?: (signal: AbortSignal) => Promise<void>;
 +    }
 +}
 diff --git a/lib/index.js b/lib/index.js
+index 3c87939..ffe37fd 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -9,7 +9,7 @@ import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAtt
@@ -566,7 +569,17 @@ diff --git a/lib/index.js b/lib/index.js
  	}
  };
  /** Bound on one account catalog fetch or usage poll — a hang must not block the picker. */
-@@ -2743,6 +3041,8 @@ var ModelCatalogCache = class {
+@@ -2719,7 +3017,8 @@ var ModelCatalogCache = class {
+ 			const changed = this.entry === void 0 || JSON.stringify(this.entry.models) !== JSON.stringify(models);
+ 			const snapshot = {
+ 				at: Date.now(),
+-				models
++				models,
++				...models.antigravityChatScope === void 0 ? {} : { antigravityChatScope: models.antigravityChatScope }
+ 			};
+ 			this.entry = snapshot;
+ 			this.persistence?.save(snapshot).catch(() => void 0);
+@@ -2743,6 +3042,8 @@ var ModelCatalogCache = class {
  		const fresh = this.cached();
  		if (fresh !== void 0) return fresh;
  		if (preferCached && this.entry !== void 0) return this.entry.models;
@@ -575,7 +588,7 @@ diff --git a/lib/index.js b/lib/index.js
  		return this.refresh(fetcher);
  	}
  	/**
-@@ -2760,6 +3060,7 @@ var ModelCatalogCache = class {
+@@ -2760,6 +3061,7 @@ var ModelCatalogCache = class {
  		if (fresh !== void 0) return fresh;
  		const known = this.entry?.models;
  		if (known !== void 0) return known;
@@ -583,7 +596,29 @@ diff --git a/lib/index.js b/lib/index.js
  		try {
  			return await this.refresh(fetcher);
  		} catch {
-@@ -2906,7 +3207,7 @@ var AccountTokenManager = class {
+@@ -2797,9 +3099,10 @@ function isDiscoveryAuthFailure(error) {
+ * Run a catalog fetch, retrying once after a forced token refresh when the
+ * first attempt is a 401/AUTH. Only {@link ModelCatalogCache.invalidate}s
+ * when the retry is also an auth failure, so a refresh race cannot erase
+-* last-known capability metadata.
++* last-known capability metadata. Antigravity keeps its last chat catalog on
++* authorization failure as well.
+ */
+-async function discoverOrRetryAuth(session, catalog, run) {
++async function discoverOrRetryAuth(session, catalog, run, invalidateOnAuthFailure = true) {
+ 	try {
+ 		return await run();
+ 	} catch (error) {
+@@ -2808,7 +3111,7 @@ async function discoverOrRetryAuth(session, catalog, run) {
+ 			await session(true);
+ 			return await run();
+ 		} catch (retryError) {
+-			if (!isMissingOrInvalidCredential(retryError) && isDiscoveryAuthFailure(retryError)) catalog.invalidate();
++			if (invalidateOnAuthFailure && !isMissingOrInvalidCredential(retryError) && isDiscoveryAuthFailure(retryError)) catalog.invalidate();
+ 			throw retryError;
+ 		}
+ 	}
+@@ -2906,7 +3209,7 @@ var AccountTokenManager = class {
  		this.io = options.io ?? {
  			list: () => listAccounts(provider),
  			get: (account) => getAccountSession(provider, account),
@@ -592,7 +627,7 @@ diff --git a/lib/index.js b/lib/index.js
  			remove: (account) => deleteAccountSession(provider, account),
  			resolve: (account) => resolveAccountKey(provider, account)
  		};
-@@ -2954,15 +3255,18 @@ var AccountTokenManager = class {
+@@ -2954,15 +3257,18 @@ var AccountTokenManager = class {
  			manager = new TokenManager({
  				displayName: this.options.displayName,
  				...this.options.makeOptions(account),
@@ -613,7 +648,78 @@ diff --git a/lib/index.js b/lib/index.js
  				},
  				remove: () => io.remove(boundAccount),
  				onRemoved: () => {
-@@ -4199,6 +4503,13 @@ async function fetchClaudeProfile(accessToken) {
+@@ -3617,13 +3923,14 @@ function sanitizeModel(value) {
+ * whole snapshot rather than repairing it — the next successful discovery
+ * rewrites the entry anyway.
+ * @param value - the raw per-provider file entry.
++* @param allowEmpty - whether an empty model list is a successful discovery.
+ * @returns the validated snapshot, or undefined when unusable.
+ */
+-function sanitizeSnapshot(value) {
++function sanitizeSnapshot(value, allowEmpty) {
+ 	if (typeof value !== "object" || value === null) return void 0;
+ 	const raw = value;
+ 	if (typeof raw.at !== "number" || !Number.isFinite(raw.at)) return void 0;
+-	if (!Array.isArray(raw.models) || raw.models.length === 0) return void 0;
++	if (!Array.isArray(raw.models) || !allowEmpty && raw.models.length === 0) return void 0;
+ 	const seen = /* @__PURE__ */ new Set();
+ 	const models = [];
+ 	for (const entry of raw.models) {
+@@ -3702,6 +4009,22 @@ function updateCatalogFile(path, update) {
+ 	}).catch(() => void 0);
+ 	return pending;
+ }
++// Legacy Antigravity rows lost the metadata needed to distinguish chat from specialists.
++const ANTIGRAVITY_CHAT_CATALOG_VERSION = 1;
++function validAntigravityCacheTime(at, now = Date.now()) {
++	return Number.isSafeInteger(at) && at > 0 && at <= now;
++}
++function loadCatalogSnapshot(provider, snapshot) {
++	const antigravity = provider === "antigravity";
++	if (antigravity && (snapshot?.antigravityChatCatalogVersion !== ANTIGRAVITY_CHAT_CATALOG_VERSION || !validAntigravityCacheTime(snapshot.at) || typeof snapshot.antigravityChatScope?.route !== "string" || !/^[a-f0-9]{64}$/.test(snapshot.antigravityChatScope?.key))) return void 0;
++	const sanitized = sanitizeSnapshot(snapshot, antigravity);
++	return sanitized !== void 0 && antigravity
++		? { ...sanitized, antigravityChatScope: snapshot.antigravityChatScope }
++		: sanitized;
++}
++function persistCatalogSnapshot(provider, snapshot) {
++	return provider === "antigravity" ? { ...snapshot, antigravityChatCatalogVersion: ANTIGRAVITY_CHAT_CATALOG_VERSION } : snapshot;
++}
+ /**
+ * Build the durable half of one provider's catalog cache over the shared
+ * models.json file. Snapshot mutations are serialized across providers/accounts.
+@@ -3712,11 +4035,11 @@ function updateCatalogFile(path, update) {
+ function catalogStore(provider, path = modelsFilePath()) {
+ 	return {
+ 		async load() {
+-			return sanitizeSnapshot((await readCatalogFile(path))[provider]);
++			return loadCatalogSnapshot(provider, (await readCatalogFile(path))[provider]);
+ 		},
+ 		async save(snapshot) {
+ 			await updateCatalogFile(path, (store) => {
+-				store[provider] = snapshot;
++				store[provider] = persistCatalogSnapshot(provider, snapshot);
+ 				return true;
+ 			});
+ 		},
+@@ -3743,14 +4066,14 @@ function accountCatalogStore(provider, account, path = modelsFilePath()) {
+ 	return {
+ 		async load() {
+ 			const section = accountSection(await readCatalogFile(path), provider);
+-			return section !== void 0 && Object.hasOwn(section, account) ? sanitizeSnapshot(section[account]) : void 0;
++			return section !== void 0 && Object.hasOwn(section, account) ? loadCatalogSnapshot(provider, section[account]) : void 0;
+ 		},
+ 		async save(snapshot) {
+ 			await updateCatalogFile(path, (store) => {
+ 				const accounts = typeof store.accounts === "object" && store.accounts !== null && !Array.isArray(store.accounts) ? store.accounts : {};
+ 				const section = {
+ 					...accountSection(store, provider) ?? {},
+-					[account]: snapshot
++					[account]: persistCatalogSnapshot(provider, snapshot)
+ 				};
+ 				store.accounts = {
+ 					...accounts,
+@@ -4199,6 +4522,13 @@ async function fetchClaudeProfile(accessToken) {
  		return {};
  	}
  }
@@ -627,7 +733,7 @@ diff --git a/lib/index.js b/lib/index.js
  /** Build a session from a token response. */
  async function claudeSession(tokens, fallbackRefreshToken, withProfile) {
  	if (typeof tokens.access_token !== "string" || tokens.access_token.length === 0) throw new Error("claude token endpoint returned no access token");
-@@ -4209,6 +4520,7 @@ async function claudeSession(tokens, fallbackRefreshToken, withProfile) {
+@@ -4209,6 +4539,7 @@ async function claudeSession(tokens, fallbackRefreshToken, withProfile) {
  	return {
  		accessToken: tokens.access_token,
  		refreshToken,
@@ -635,7 +741,7 @@ diff --git a/lib/index.js b/lib/index.js
  		expiresAt: Date.now() + tokens.expires_in * 1e3,
  		scopes: tokens.scope ?? CLAUDE_SCOPE,
  		...profile
-@@ -5141,6 +5453,7 @@ const PERMANENT_REFRESH_CODES = new Set([
+@@ -5141,6 +5472,7 @@ const PERMANENT_REFRESH_CODES = new Set([
  	"refresh_token_expired",
  	"refresh_token_reused",
  	"refresh_token_invalidated",
@@ -643,7 +749,7 @@ diff --git a/lib/index.js b/lib/index.js
  	"invalid_grant"
  ]);
  const CODEX_EFFORTS = [
-@@ -5248,6 +5561,7 @@ function codexSession(tokens, fallback) {
+@@ -5248,6 +5580,7 @@ function codexSession(tokens, fallback) {
  	return {
  		accessToken: tokens.access_token,
  		refreshToken,
@@ -651,7 +757,62 @@ diff --git a/lib/index.js b/lib/index.js
  		expiresAt,
  		accountId: tokens.id_token === void 0 && fallback !== void 0 ? fallback.accountId : accountIdOf(tokens.id_token),
  		...idToken === void 0 ? {} : { idToken },
-@@ -7379,6 +7693,7 @@ function grokSession(tokens, tokenEndpoint, fallbackRefreshToken) {
+@@ -6798,7 +7131,10 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
+ 	async models(account, signal) {
+ 		const models = await withAbortSignal(() => withTimeout((signal$1) => this.options.adapter.listOwnModels(this.options.provider, account, signal$1, true), this.options.discoveryTimeoutMs ?? DISCOVERY_TIMEOUT_MS), signal);
+ 		if (models !== void 0) return models;
+-		return await withAbortSignal(async () => this.options.adapter.lastKnownOwnModels?.(this.options.provider, account), signal) ?? [];
++		const lastKnown = await withAbortSignal(async () => this.options.adapter.lastKnownOwnModels?.(this.options.provider, account), signal);
++		if (lastKnown !== void 0) return lastKnown;
++		if (this.options.provider === "antigravity") throw new LlmError("Antigravity model catalog timed out", "TIMEOUT");
++		return [];
+ 	}
+ 	async requireAccount(account, model, independent, signal) {
+ 		if (!(await withAbortSignal(this.options.accounts, signal)).some((entry) => entry.key === account) || (independent ? this.preference(account)?.independentEntry !== true : !accountAllowsPool(this.preference(account), model)) || !(await this.models(account, signal)).some((entry) => entry.id === model)) throw new LlmError(`Account route unavailable: ${this.options.provider}/${account}/${model}`, "NO_ADAPTER");
+@@ -6842,11 +7178,20 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
+ 		} });
+ 	}
+ 	async listModels(provider) {
++		return (await this.selectionCatalog(provider)).models;
++	}
++	/** Positive matches remain selectable while an account's catalog is unknown. */
++	async selectionCatalog(provider) {
+ 		const result = /* @__PURE__ */ new Map();
+-		const catalogs = await Promise.all((await this.options.accounts()).map(async (account) => ({
+-			...account,
+-			models: await this.models(account.key).catch(() => [])
+-		})));
++		const catalogs = await Promise.all((await this.options.accounts()).map(async (account) => {
++			try {
++				const models = await this.models(account.key);
++				const complete = await this.options.adapter.catalogComplete?.(account.key) ?? true;
++				return { ...account, models, complete };
++			} catch {
++				return { ...account, models: [], complete: false };
++			}
++		}));
+ 		for (const { key, label, models } of catalogs) {
+ 			const preferences = this.preference(key);
+ 			for (const model of models) {
+@@ -6870,10 +7215,13 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
+ 			} catch {}
+ 		}
+ 		const priority = (model) => model.priority ?? Number.MAX_SAFE_INTEGER;
+-		return [...result.values()].map((model) => ({
+-			...model,
+-			name: this.options.settings.modelName(this.options.provider, model.id, model.name)
+-		})).sort((left, right) => priority(left) - priority(right));
++		return {
++			complete: catalogs.every((catalog) => catalog.complete),
++			models: [...result.values()].map((model) => ({
++				...model,
++				name: this.options.settings.modelName(this.options.provider, model.id, model.name)
++			})).sort((left, right) => priority(left) - priority(right))
++		};
+ 	}
+ 	async resolveModel(provider, id, signal) {
+ 		return (await this.prepareCall(provider, id, signal)).model;
+@@ -7379,6 +7727,7 @@ function grokSession(tokens, tokenEndpoint, fallbackRefreshToken) {
  	return {
  		accessToken: tokens.access_token,
  		refreshToken,
@@ -659,7 +820,7 @@ diff --git a/lib/index.js b/lib/index.js
  		expiresAt: Date.now() + tokens.expires_in * 1e3,
  		tokenEndpoint,
  		...typeof tokens.scope === "string" ? { scopes: tokens.scope } : {},
-@@ -9736,6 +10051,7 @@ function sessionFromTokens(tokens, account, fallback) {
+@@ -9736,6 +10085,7 @@ function sessionFromTokens(tokens, account, fallback) {
  	return {
  		accessToken: tokens.access_token,
  		refreshToken,
@@ -667,7 +828,376 @@ diff --git a/lib/index.js b/lib/index.js
  		expiresAt: Date.now() + tokens.expires_in * 1e3,
  		projectId: account.projectId,
  		...tokens.scope === void 0 ? {} : { scopes: tokens.scope },
-@@ -12076,7 +12392,69 @@ function apply(ctx, config) {
+@@ -9787,20 +10137,65 @@ async function refreshAntigravity(session, oauth, fetchFn = proxiedFetch) {
+ function isAntigravityPermanentRefreshError(error) {
+ 	return error instanceof OAuthEndpointError && (error.status === 400 || error.status === 401 || error.status === 403) && (error.oauthCode === "invalid_grant" || error.status !== 400);
+ }
+-/** Fetch the authenticated account's live Antigravity model catalog. */
+-async function fetchAntigravityModels(session, runtime = {}, fetchFn = proxiedFetch, signal) {
++/** Normalize catalog role references for comparison while keeping the map key for requests. */
++function antigravityRoleId(id) {
++	return typeof id === "string" ? id.replace(/^models\//, "") : "";
++}
++/** Fetch the authenticated account's live Antigravity text-chat catalog. */
++async function fetchAntigravityModels(session, runtime = {}, fetchFn = proxiedFetch, signal, account) {
+ 	const payload = await callInternal("fetchAvailableModels", { project: session.projectId }, session.accessToken, runtime, fetchFn, signal);
+-	if (typeof payload.models !== "object" || payload.models === null) throw new Error("Antigravity models endpoint returned no models object");
+-	const models = Object.entries(payload.models).map(([id, model]) => ({
+-		id,
+-		name: model.displayName ?? id.split("-").map((word) => word.length === 0 ? word : word[0].toUpperCase() + word.slice(1)).join(" "),
+-		...model.description === void 0 ? {} : { description: model.description },
+-		contextWindow: model.inputTokenLimit ?? model.maxInputTokens ?? ANTIGRAVITY_CONTEXT_WINDOW,
+-		...typeof model.maxOutputTokens === "number" && Number.isSafeInteger(model.maxOutputTokens) && model.maxOutputTokens > 0 ? { maxOutputTokens: model.maxOutputTokens } : {},
+-		inputModalities: ["text", "image"]
+-	}));
+-	if (models.length === 0) throw new Error("Antigravity models endpoint returned an empty catalog");
+-	return models;
++	const catalog = payload?.models;
++	if (typeof catalog !== "object" || catalog === null || Array.isArray(catalog)) throw new Error("Antigravity models endpoint returned no models object");
++	const excluded = new Set();
++	for (const ids of [payload.imageGenerationModelIds, payload.audioTranscriptionModelIds]) {
++		if (ids !== void 0 && (!Array.isArray(ids) || ids.some((id) => antigravityRoleId(id).trim() === ""))) throw new Error("Antigravity models endpoint returned invalid specialist model IDs");
++		if (Array.isArray(ids)) for (const id of ids) excluded.add(antigravityRoleId(id));
++	}
++	const agents = new Set([antigravityRoleId(payload.defaultAgentModelId)]);
++	for (const sort of Array.isArray(payload.agentModelSorts) ? payload.agentModelSorts : []) {
++		if (!Array.isArray(sort?.groups)) continue;
++		for (const group of sort.groups) {
++			if (Array.isArray(group?.modelIds)) for (const id of group.modelIds) agents.add(antigravityRoleId(id));
++		}
++	}
++	const models = [];
++	const entries = Object.entries(catalog);
++	let specialists = 0;
++	for (const [id, model] of entries) {
++		const roleId = antigravityRoleId(id);
++		if (roleId.trim() === "" || typeof model !== "object" || model === null || Array.isArray(model)) continue;
++		const output = model.outputModalities;
++		const typedOutput = Array.isArray(output) && output.length > 0 && output.every((value) => typeof value === "string" && value.trim() !== "");
++		const text = Array.isArray(output) && output.some((value) => typeof value === "string" && value.toUpperCase() === "TEXT");
++		const specialist = /^(tab|chat)_/.test(roleId) || excluded.has(roleId) || model.isInternal === true;
++		// Recommended groups can omit agent models. Thinking metadata identifies
++		// additional candidates when the catalog supplies no output declaration.
++		const agent = agents.has(roleId) || model.supportsThinking === true && Boolean(model.model) && Boolean(model.apiProvider);
++		const valid = (output === void 0 || typedOutput) &&
++			[model.isInternal, model.supportsThinking].every((value) => value === void 0 || typeof value === "boolean") &&
++			[model.model, model.apiProvider, model.displayName, model.description].every((value) => value === void 0 || typeof value === "string") &&
++			[model.inputTokenLimit, model.maxInputTokens, model.maxOutputTokens].every((value) => value === void 0 || Number.isSafeInteger(value) && value > 0);
++		if (!valid) {
++			if (!specialist && (text || agent)) throw new Error("Antigravity models endpoint returned invalid chat metadata");
++			continue;
++		}
++		if (specialist || typedOutput && !text) {
++			specialists++;
++			continue;
++		}
++		if (!text && !agent) continue;
++		models.push({
++			id,
++			name: model.displayName?.trim() ? model.displayName : id.split("-").map((word) => word.length === 0 ? word : word[0].toUpperCase() + word.slice(1)).join(" "),
++			...model.description === void 0 ? {} : { description: model.description },
++			contextWindow: model.inputTokenLimit ?? model.maxInputTokens ?? ANTIGRAVITY_CONTEXT_WINDOW,
++			...model.maxOutputTokens === void 0 ? {} : { maxOutputTokens: model.maxOutputTokens },
++			inputModalities: ["text", "image"]
++		});
++	}
++	if (models.length === 0 && (entries.length === 0 || specialists !== entries.length)) throw new Error("Antigravity models endpoint returned no verified chat or specialist catalog");
++	// Bind the snapshot to the account and route that advertised the rows.
++	return account === void 0 ? models : Object.assign(models, { antigravityChatScope: antigravityChatScope(account, session, runtime) });
+ }
+ function resetTime(value) {
+ 	if (typeof value !== "string") return void 0;
+@@ -9853,10 +10248,51 @@ async function requestAntigravityContent(session, payload, stream, runtime = {},
+ 		...signal === void 0 ? {} : { signal }
+ 	}, runtime, fetchFn);
+ }
++/** The standard origin chain differs from an explicitly configured origin. */
++function antigravityChatScope(account, session, runtime) {
++	const route = runtime?.baseURL?.trim() ? antigravityBaseURL(runtime.baseURL) : "";
++	const key = createHash("sha256").update(JSON.stringify([account, session.projectId, route])).digest("hex");
++	return { route, key };
++}
++function matchesAntigravityChatScope(entry, scope) {
++	return entry?.antigravityChatScope?.key === scope.key && entry.antigravityChatScope.route === scope.route && validAntigravityCacheTime(entry.at);
++}
++/** Require a whole, model-specific RPC diagnostic from the actual content request. */
++async function antigravityModelRejected(response, model) {
++	if (response.status !== 400 && response.status !== 404) return false;
++	let error;
++	try {
++		error = (await response.clone().json())?.error;
++	} catch {
++		return false;
++	}
++	if (error?.code !== void 0 && error.code !== response.status) return false;
++	const status = response.status === 400 ? "INVALID_ARGUMENT" : "NOT_FOUND";
++	if (error?.status !== void 0 && error.status !== status) return false;
++	if (error?.details !== void 0 && (!Array.isArray(error.details) || error.details.length !== 0)) return false;
++	const message = typeof error?.message === "string" ? error.message.trim().replace(/\.$/, "") : "";
++	const descriptions = response.status === 400
++		? ["is not supported", "is not supported on this route", "is not supported for this route"]
++		: ["not found", "was not found", "is not found", "not found on this route"];
++	return [model, `"${model}"`, `'${model}'`].some((id) =>
++		descriptions.some((reason) => message === `Model ${id} ${reason}`)
++	);
++}
++function chatRejectionTime(row) {
++	return typeof row?.generation === "string" ? row.at : row;
++}
++function chatRejectionNeedsQuarantine(row, now) {
++	return !(row?.at === null && typeof row.generation === "string" && row.confirmed !== true) && !validAntigravityCacheTime(chatRejectionTime(row), now);
++}
++function chatRejectionConfirmed(row, catalogAt) {
++	// Older on-disk rows only have a timestamp; keep their TTL behavior.
++	return typeof row?.generation === "string" ? row.confirmed === true : catalogAt > row;
++}
+ /** DSH provider adapter for the `antigravity` route. */
+ var AntigravityAdapter = class extends LlmAdapter {
+ 	catalog;
+ 	accountCatalogs = /* @__PURE__ */ new Map();
++	incompleteSnapshots = /* @__PURE__ */ new WeakSet();
+ 	accountCatalogsInvalidated = false;
+ 	invalidatedAccounts = /* @__PURE__ */ new Set();
+ 	catalogOwner;
+@@ -9894,7 +10330,7 @@ var AntigravityAdapter = class extends LlmAdapter {
+ 		const defaultKey = await this.options.tokens.defaultAccount();
+ 		const key = account ?? defaultKey;
+ 		if (key === void 0 || key === defaultKey) {
+-			if (this.catalogOwner !== void 0 && this.catalogOwner !== defaultKey) this.catalog.invalidate();
++			if (this.catalogOwner !== void 0 && this.catalogOwner !== defaultKey) this.catalog = new ModelCatalogCache(this.options.catalogStore, void 0, this.options.onCatalogChanged);
+ 			this.catalogOwner = defaultKey;
+ 			return this.catalog;
+ 		}
+@@ -9918,8 +10354,38 @@
+ 			inputModalities: model.inputModalities ?? ["text", "image"]
+ 		}));
+ 	}
+-	fetchCatalog(account, signal) {
+-		return this.options.tokens.session(account).then((session) => fetchAntigravityModels(session, this.options.runtime, this.options.fetchFn, signal));
++	async fetchCatalog(account, signal) {
++		return this.fetchChatCatalog(account, await this.options.tokens.session(account), signal, this.options.fetchFn);
++	}
++	async fetchChatCatalog(account, session, signal, fetch) {
++		const path = this.chatRejectionsPath(account, session);
++		const before = await this.readChatRejections(path);
++		signal?.throwIfAborted();
++		const models = await fetchAntigravityModels(session, this.options.runtime, fetch, signal, account);
++		signal?.throwIfAborted();
++		const confirmed = models.filter(({ id }) => Object.hasOwn(before, id) && typeof before[id]?.generation === "string" && before[id].confirmed !== true);
++		if (confirmed.length === 0) return models;
++		const current = await this.options.tokens.peek(account);
++		if (current === void 0 || this.chatRejectionsPath(account, current) !== path) return models;
++		try {
++			await withAuthLock(path + ".lock", () => updateCatalogFile(path, (store) => {
++				signal?.throwIfAborted();
++				let changed = false;
++				for (const { id } of confirmed) {
++					const current = store[id];
++					// Only the rejection seen before this request can be confirmed.
++					if (!Object.hasOwn(store, id) || current?.generation !== before[id].generation || current.confirmed === true) continue;
++					if (current.at === null) delete store[id];
++					else store[id] = { ...current, confirmed: true };
++					changed = true;
++				}
++				return changed;
++			}));
++		} catch (error) {
++			if (signal?.aborted) throw error;
++			this.options.onWarn?.("Antigravity model rejection could not be confirmed");
++		}
++		return models;
+ 	}
+ 	async listModels(provider) {
+ 		const own = await this.listOwnModels(provider, void 0, void 0, true);
+@@ -9939,28 +10405,148 @@ var AntigravityAdapter = class extends LlmAdapter {
+ 				...signal === void 0 ? {} : { signal }
+ 			});
+ 		}
+-		if (await this.options.tokens.peek(account) === void 0) return [];
+-		if (!this.options.discovery) return this.staticModels(provider);
++		const session = await this.options.tokens.peek(account);
++		if (session === void 0) return [];
++		if (!this.options.discovery) return this.availableChatModels(account, session, this.staticModels(provider));
++		const catalog = await this.scopedChatCatalog(account, session);
++		try {
++			const discover = () => discoverOrRetryAuth((force) => this.options.tokens.session(account, force), catalog, () => this.fetchCatalog(account, signal), false);
++			if (!preferCached && await this.chatCatalogNeedsConfirmation(account, session, catalog.entry)) await catalog.refresh(discover);
++			else await catalog.get(discover, preferCached);
++		} catch (error) {
++			if (catalog.entry !== void 0) this.incompleteSnapshots.add(catalog.entry);
++			if (isDiscoveryAborted(error, signal)) throw error;
++			this.options.onWarn?.(`Antigravity model discovery failed (${errorChain(error)})`);
++			if (catalog.entry === void 0) throw error;
++		}
++		const current = await this.options.tokens.peek(account);
++		// A refresh may publish another snapshot while the current session is read.
++		const entry = catalog.entry;
++		if (current === void 0 || !matchesAntigravityChatScope(entry, antigravityChatScope(account, current, this.options.runtime))) throw new Error("Antigravity catalog scope changed");
++		return this.availableChatModels(account, current, entry.models.map((model) => ({
++			provider,
++			id: model.id,
++			name: model.name,
++			...model.description === void 0 ? {} : { description: model.description },
++			inputModalities: model.inputModalities ?? ["text", "image"]
++		})), entry.at);
++	}
++	async scopedChatCatalog(account, session) {
+ 		const catalog = await this.catalogFor(account);
++		await catalog.ensureSeeded();
++		const scope = antigravityChatScope(account, session, this.options.runtime);
++		if (!matchesAntigravityChatScope(catalog.entry, scope)) {
++			// A change of default account can leave a scoped snapshot in its former slot.
++			const previousStore = catalog === this.catalog ? this.options.accountCatalogStore?.(account) : this.options.catalogStore;
++			const previous = await previousStore?.load();
++			if (!matchesAntigravityChatScope(catalog.entry, scope)) catalog.entry = matchesAntigravityChatScope(previous, scope) ? previous : void 0;
++		}
++		return catalog;
++	}
++	async catalogComplete(account) {
++		if (!this.options.discovery) return true;
++		const session = await this.options.tokens.peek(account);
++		if (session === void 0) return false;
++		const catalog = await this.scopedChatCatalog(account, session);
++		const entry = catalog.entry;
++		return entry !== void 0 && catalog.inflight === void 0 && !this.incompleteSnapshots.has(entry)
++			&& Date.now() - entry.at < CATALOG_REFRESH_INTERVAL_MS
++			&& !await this.chatCatalogNeedsConfirmation(account, session, entry);
++	}
++	chatRejectionsPath(account, session) {
++		// An explicitly pinned origin and the standard origin chain are distinct routes.
++		const { key } = antigravityChatScope(account, session, this.options.runtime);
++		return join(dirname(modelsFilePath()), "antigravity-chat-rejections", key + ".json");
++	}
++	async readChatRejections(path) {
++		const rows = await readCatalogFile(path);
++		const now = Date.now();
++		const suspect = new Map(Object.entries(rows).filter(([, row]) => chatRejectionNeedsQuarantine(row, now)));
++		if (suspect.size === 0) return rows;
+ 		try {
+-			return (await catalog.get(() => discoverOrRetryAuth((force) => this.options.tokens.session(account, force), catalog, () => this.fetchCatalog(account, signal)), preferCached)).map((model) => ({
+-				provider,
+-				id: model.id,
+-				name: model.name,
+-				...model.description === void 0 ? {} : { description: model.description },
+-				inputModalities: model.inputModalities ?? ["text", "image"]
+-			}));
+-		} catch (error) {
+-			if (isDiscoveryAborted(error, signal)) throw error;
+-			if (isMissingOrInvalidCredential(error)) return [];
+-			this.options.onWarn?.(`Antigravity model discovery failed; using the built-in catalog (${errorChain(error)})`);
+-			return this.staticModels(provider);
+-		}
++			return await withAuthLock(path + ".lock", async () => {
++				const current = await readCatalogFile(path);
++				const observedAt = Date.now();
++				let changed = false;
++				for (const [id, row] of Object.entries(current)) {
++					const stillSuspect = suspect.has(id) && JSON.stringify(suspect.get(id)) === JSON.stringify(row);
++					if (!stillSuspect && !chatRejectionNeedsQuarantine(row, observedAt)) continue;
++					// Preserve the need for confirmation after the wall clock catches up.
++					current[id] = { at: null, generation: randomUUID() };
++					changed = true;
++				}
++				if (changed) await writeCatalogFile(current, path);
++				return current;
++			});
++		} catch {
++			this.options.onWarn?.("Antigravity model rejection time could not be saved");
++			return rows;
++		}
++	}
++	async chatCatalogNeedsConfirmation(account, session, entry) {
++		if (entry === void 0) return false;
++		const rows = await this.readChatRejections(this.chatRejectionsPath(account, session));
++		const now = Date.now();
++		return entry.models.some(({ id }) => {
++			if (!Object.hasOwn(rows, id)) return false;
++			const row = rows[id];
++			const at = chatRejectionTime(row);
++			return !validAntigravityCacheTime(at, now) || now - at >= CATALOG_REFRESH_INTERVAL_MS && !chatRejectionConfirmed(row, entry.at);
++		});
++	}
++	async availableChatModels(account, session, models, catalogAt) {
++		const path = this.chatRejectionsPath(account, session);
++		const rows = await (this.options.discovery ? this.readChatRejections(path) : readCatalogFile(path));
++		const now = Date.now();
++		return models.filter(({ id }) => {
++			if (!Object.hasOwn(rows, id)) return true;
++			const row = rows[id];
++			const at = chatRejectionTime(row);
++			if (!validAntigravityCacheTime(at, now)) return !this.options.discovery;
++			return now - at >= CATALOG_REFRESH_INTERVAL_MS && (!this.options.discovery || chatRejectionConfirmed(row, catalogAt));
++		});
++	}
++	async requestChat(session, payload, account, signal) {
++		const fetch = this.options.fetchFn ?? proxiedFetch;
++		let confirmed = true;
++		const response = await requestAntigravityContent(session, payload, true, this.options.runtime, async (url, init) => {
++			try {
++				const reply = await fetch(url, init);
++				confirmed = confirmed && await antigravityModelRejected(reply, payload.model);
++				return reply;
++			} catch (error) {
++				confirmed = false;
++				throw error;
++			}
++		}, signal);
++		if (!response.ok && confirmed && account !== void 0 && signal?.aborted !== true) {
++			const failure = await httpLlmError(response, "Antigravity API");
++			const path = this.chatRejectionsPath(account, session);
++			try {
++				await withAuthLock(path + ".lock", () => updateCatalogFile(path, (store) => {
++					Object.defineProperty(store, payload.model, { value: { at: Date.now(), generation: randomUUID() }, enumerable: true, writable: true, configurable: true });
++					return true;
++				}));
++				this.options.onCatalogChanged?.();
++			} catch {
++				this.options.onWarn?.("Antigravity model rejection could not be saved");
++			}
++			// A confirmed model rejection stops this submission at the account used.
++			throw new LlmError(failure.message, "MODEL_NOT_FOUND", { status: response.status });
++		}
++		return response;
+ 	}
+ 	async discovered(model, account) {
+ 		if (!this.options.discovery) return void 0;
+ 		return discoverAcrossAccounts(account === void 0 ? (await this.options.tokens.list()).map((entry) => entry.key) : [account], async (key) => {
+-			return (await (await this.catalogFor(key)).resolve(() => this.fetchCatalog(key)))?.find((entry) => entry.id === model);
++			const session = await this.options.tokens.peek(key);
++			if (session === void 0) return;
++			const catalog = await this.scopedChatCatalog(key, session);
++			await catalog.resolve(() => this.fetchCatalog(key));
++			const current = await this.options.tokens.peek(key);
++			const entry = catalog.entry;
++			if (current === void 0 || !matchesAntigravityChatScope(entry, antigravityChatScope(key, current, this.options.runtime))) return;
++			return entry.models.find((candidate) => candidate.id === model);
+ 		});
+ 	}
+ 	async resolveModel(provider, model) {
+@@ -10005,12 +10591,11 @@ var AntigravityAdapter = class extends LlmAdapter {
+ 			let session = await this.options.tokens.session(account);
+ 			const messages = await resolveImages(options.messages, this.options.resolveAttachments?.(), watchdog.signal);
+ 			let payload = toAntigravityRequest(options, messages, session.projectId, true);
+-			let response = await requestAntigravityContent(session, payload, true, this.options.runtime, this.options.fetchFn, watchdog.signal);
++			let response = await this.requestChat(session, payload, account, watchdog.signal);
+ 			if (response.status === 401) {
+-				this.clearAccountCatalog(account);
+ 				session = await this.options.tokens.session(account, true);
+ 				payload = toAntigravityRequest(options, messages, session.projectId, true);
+-				response = await requestAntigravityContent(session, payload, true, this.options.runtime, this.options.fetchFn, watchdog.signal);
++				response = await this.requestChat(session, payload, account, watchdog.signal);
+ 			}
+ 			if (!response.ok) throw await httpLlmError(response, "Antigravity API");
+ 			if (response.body === null) throw new LlmError("Antigravity API returned no response body", EMPTY_RESPONSE_CODE);
+@@ -11621,6 +12206,7 @@ function apply(ctx, config) {
+ 			}))
+ 		});
+ 		memberAdapters.set(provider, route.poolMember());
++		if (provider === "antigravity") ctx.provide("subscriptionsAntigravityCatalog", () => route.selectionCatalog(provider));
+ 		return ctx.llm.registerAdapter([provider], route);
+ 	};
+ 	for (const provider of providers) switch (provider) {
+@@ -12076,7 +12662,72 @@ function apply(ctx, config) {
  			for (const [route, handle] of handles) handle.replace([route]);
  		}
  	});
@@ -707,10 +1237,11 @@ diff --git a/lib/index.js b/lib/index.js
 +						}
 +						return response;
 +					};
-+					const catalog = await adapter.catalogFor(key);
++					const catalog = provider === "antigravity" ? await adapter.scopedChatCatalog(key, session) : await adapter.catalogFor(key);
 +					await catalog.ensureSeeded();
-+					if (signal.aborted || catalog.entry !== void 0 && Date.now() - catalog.entry.at < CATALOG_REFRESH_INTERVAL_MS) return;
-+					await catalog.get(async () => {
++					const confirm = provider === "antigravity" && await adapter.chatCatalogNeedsConfirmation(key, session, catalog.entry);
++					if (signal.aborted || !confirm && catalog.entry !== void 0 && Date.now() - catalog.entry.at < CATALOG_REFRESH_INTERVAL_MS) return;
++					const discover = async () => {
 +						// No auth retry/invalidate: one failed probe must preserve the saved snapshot.
 +						// Read a newer Claude Code token without rotating or writing either credential store.
 +						let discoverySession = session;
@@ -724,11 +1255,13 @@ diff --git a/lib/index.js b/lib/index.js
 +							case "codex": models = await fetchCodexModels(session, fetch, signal, config.codexClientVersion ?? await version(CODEX_VERSION_URL, CODEX_CLIENT_VERSION)()); break;
 +							case "grok": models = await fetchGrokModels(session, fetch, onWarn, catalog.lastKnown(), signal); break;
 +							case "copilot": models = await fetchCopilotModels(session, fetch, signal); break;
-+							case "antigravity": models = await fetchAntigravityModels(session, config.antigravity, fetch, signal); break;
++							case "antigravity": models = await adapter.fetchChatCatalog(key, session, signal, fetch); break;
 +						}
 +						signal.throwIfAborted();
 +						return models;
-+					});
++					};
++					if (confirm) await catalog.refresh(discover);
++					else await catalog.get(discover);
 +					// ModelCatalogCache writes through asynchronously; finish persistence before printing.
 +					await catalogWrites.get(modelsFilePath());
 +				}));
@@ -738,6 +1271,13 @@ diff --git a/lib/index.js b/lib/index.js
  		await Promise.all([...adapters].map(async ([provider, adapter]) => {
  			if (signal.aborted || overridden.has(provider)) return;
  			await adapter.listOwnModels(provider, void 0, signal);
+@@ -12140,4 +12791,4 @@ function apply(ctx, config) {
+ }
+ 
+ //#endregion
+-export { Config, DEFAULT_STREAM_IDLE_TIMEOUT_MS, POOL_USAGE_TIMEOUT_MS, SubscriptionsAuthController, apply, inject, name, presentedVersion, withTimeout };
+\ No newline at end of file
++export { Config, DEFAULT_STREAM_IDLE_TIMEOUT_MS, POOL_USAGE_TIMEOUT_MS, SubscriptionsAuthController, apply, inject, name, presentedVersion, withTimeout };
 diff --git a/lib/providers/accounts.d.ts b/lib/providers/accounts.d.ts
 --- a/lib/providers/accounts.d.ts
 +++ b/lib/providers/accounts.d.ts

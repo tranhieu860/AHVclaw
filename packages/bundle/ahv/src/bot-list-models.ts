@@ -16,6 +16,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from 'dsh-plugin-subscriptions'
 
 /** Stable Cordis plugin name. */
@@ -39,7 +40,8 @@ async function dump(ctx: Context, exit: (code: number) => void): Promise<void> {
     return
   }
 
-  const refresh = ctx.get('subscriptionsCatalogRefresh')
+  const cacheOnly = process.env.AHV_MODELS_CACHE_ONLY === '1'
+  const refresh = cacheOnly ? undefined : ctx.get('subscriptionsCatalogRefresh')
   if (refresh !== undefined) {
     const configuredWait = Number(process.env.AHV_MODELS_REFRESH_WAIT_MS ?? 8_000)
     const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 && configuredWait <= 2_147_483_647
@@ -49,7 +51,7 @@ async function dump(ctx: Context, exit: (code: number) => void): Promise<void> {
     try {
       await Promise.race([
         refresh(controller.signal),
-        new Promise<void>(resolve => {
+        new Promise<void>((resolve) => {
           timer = setTimeout(() => { controller.abort(); resolve() }, waitMs)
         }),
       ])
@@ -61,7 +63,9 @@ async function dump(ctx: Context, exit: (code: number) => void): Promise<void> {
     }
   }
 
-  const providers = llm.listProviders()
+  const providers = llm.listProviders().filter(p => !cacheOnly || p.id === 'antigravity')
+  const selection = ctx.get('agentDefaultModel')?.currentSelection()
+  let antigravityComplete: boolean | undefined
   const catalog: Array<{
     provider: string
     provider_name: string
@@ -74,7 +78,15 @@ async function dump(ctx: Context, exit: (code: number) => void): Promise<void> {
   for (const p of providers) {
     let models: readonly unknown[] = []
     try {
-      models = await llm.listModels(p.id)
+      const inspect = p.id === 'antigravity' ? ctx.get('subscriptionsAntigravityCatalog') : undefined
+      if (inspect === undefined) {
+        if (!cacheOnly) models = await llm.listModels(p.id)
+      } else {
+        antigravityComplete = false
+        const result = await inspect()
+        models = result.models
+        antigravityComplete = result.complete
+      }
     } catch (error) {
       internals.stderr.write(`bot-list-models: listModels(${p.id}) failed: ${String(error)}\n`)
     }
@@ -97,6 +109,9 @@ async function dump(ctx: Context, exit: (code: number) => void): Promise<void> {
     model_count: catalog.length,
     providers: providers.map(p => ({ id: p.id, name: p.name })),
     models: catalog,
+    ...(cacheOnly ? { antigravity_cache_only: true } : {}),
+    antigravity_catalog_complete: antigravityComplete,
+    antigravity_default_model: selection?.provider === 'antigravity' ? selection.model : undefined,
   }
   internals.stdout.write(JSON.stringify(payload) + '\n')
   // stdout là process.stdout mặc định — write sync cho pipe khi < 64KB, còn
