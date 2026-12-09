@@ -210,6 +210,10 @@ phục hồi. Giữ các cây đã kích hoạt đến khi reader dùng chúng t
 
 - Gộp nhánh vào `master` (merge, không squash), rồi `scripts/prod/release-cli.sh`
   (tag `v0.2.N`, dựng, **smoke có `ahv run` thật**, prebuilt, kênh canary, push).
+- Câu «v0.2.115 chứa `0ca14f1a03`» là sai. `origin/master` lúc gộp Lô 6 là
+  `0ca14f1a03` (v0.2.104 cộng #1477/#1478). Các tag v0.2.105–v0.2.115 chưa
+  từng gộp vào master, và `0ca14f1a03` không phải tổ tiên của tag v0.2.115.
+  `release-cli.sh` phải ra tag từ nhánh rel đã soát, không từ master.
 - CMS chỉ đưa canary → stable khi máy canary báo `ahv run` thật đạt trên đúng
   tag đó (cổng `run_ok`), sau thời gian ngấm.
 - **Sàn an toàn kho** (30/09): v0.2.49 và v0.2.53–v0.2.55 xoá tài khoản khỏi kho
