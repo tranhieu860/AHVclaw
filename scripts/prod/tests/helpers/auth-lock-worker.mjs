@@ -1,4 +1,5 @@
 // Real auth operations; only external endpoints and process/filesystem observations vary.
+import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -147,7 +148,14 @@ if (config.engine === 'bot') {
 } else {
   const routes = new Map()
   const handle = () => Object.assign(() => {}, { replace() {}, dispose() {} })
+  const services = new Map()
   const ctx = {
+    // Cordis `ctx.provide`: the patched plugin publishes its Antigravity catalog service at load.
+    provide(name, value) {
+      assert.ok(!services.has(name), `service ${name} is already provided`)
+      services.set(name, value)
+      return () => { services.delete(name) }
+    },
     effect(fn, label) {
       if (label === 'dsh-plugin-subscriptions: hourly model catalog refresh') return
       const dispose = fn()
