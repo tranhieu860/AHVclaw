@@ -16048,6 +16048,133 @@
       }
     },
     {
+      "key": "event:subagent/request-work",
+      "kind": "event",
+      "event": "subagent/request-work",
+      "surface": false,
+      "digest": "50445f64a3120217900a4890ccba7f7127f468da1a554884983285775be4569b",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              2,
+              5
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "childId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "kind",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "messageId",
+                "type": 3,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": "admitted"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "childId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "kind",
+                "type": 6,
+                "optional": false
+              },
+              {
+                "name": "messageId",
+                "type": 3,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              7,
+              8
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "TOOL_OUTCOME_UNKNOWN"
+          },
+          {
+            "kind": "literal",
+            "value": "interrupted"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "subagent/request-work"
+          }
+        ]
+      }
+    },
+    {
       "key": "event:system/message",
       "kind": "event",
       "event": "system/message",
@@ -23048,7 +23175,7 @@
       "digest": "17d1afb770d9941936130996da00dc86782cfef731d8d6526162c301256a4ac3",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:440"
+        "packages/core/session/src/types.ts:448"
       ]
     },
     {
@@ -23121,7 +23248,7 @@
       "digest": "1ccb56061942f5ccb0d30c9e4f2883b9d115ff906560029de637b61d3cde896d",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:354"
+        "packages/core/session/src/types.ts:362"
       ]
     },
     {
@@ -23484,7 +23611,7 @@
         "packages/core/session/src/types.ts#SurfaceOp"
       ],
       "sources": [
-        "packages/core/session/src/types.ts:475"
+        "packages/core/session/src/types.ts:483"
       ]
     },
     {
@@ -23795,6 +23922,13 @@
       "sources": []
     },
     {
+      "digest": "4a6fc8d94f38fd2f2a850a7c9e325c9d698bc1befcbdb3c503694e14c1f75284",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:301"
+      ]
+    },
+    {
       "digest": "4a9bef9f27a942520cc2279ca7dd3082556e4bff543f66b5c0333e1bbed1cd86",
       "names": [
         "packages/subagent/subagent/src/continuation-messages.ts#AgentMessageSource"
@@ -23911,6 +24045,11 @@
       "sources": []
     },
     {
+      "digest": "4e6713dd0d0ff3804f65c4328d9a0b31b6cc1393ae2a6ac1c171e23ba39d67f9",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "4e887768586528565381dadbddee6cef555874148089f4579e0b4b1ad096fc9c",
       "names": [
         "packages/llm/llm/src/types.ts#TextBlock"
@@ -23952,6 +24091,11 @@
       "sources": []
     },
     {
+      "digest": "50445f64a3120217900a4890ccba7f7127f468da1a554884983285775be4569b",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "50cf02d875f8a1f1411f4a6fbcffab9120ccef5f74a47331fbf29480e5f68f48",
       "names": [],
       "sources": []
@@ -23963,6 +24107,11 @@
     },
     {
       "digest": "516da4cdd6d2f1e5ce488e648578ca51f40e458f707b803e5b24de870e799415",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "51ab37b36cf1756b8aa45d04ea8de78d311d0ad3eaf17317f5d613c2674e8146",
       "names": [],
       "sources": []
     },
@@ -23987,7 +24136,7 @@
       "digest": "5302e763151277614b97e77f00e3b326694c6c1247b916a20503c344dc970777",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:388"
+        "packages/core/session/src/types.ts:396"
       ]
     },
     {
@@ -24013,7 +24162,7 @@
       "digest": "54f9276a1617d7c12594722c89cfe864bcbe4517e9a6f9c98bab14f199a135e0",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:368"
+        "packages/core/session/src/types.ts:376"
       ]
     },
     {
@@ -24365,7 +24514,7 @@
       "digest": "6bc8e51124d0874bc89e1d0ceff381a9c3cd0fc240667d69f841ce4f60f65fe5",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:343"
+        "packages/core/session/src/types.ts:351"
       ]
     },
     {
@@ -24461,6 +24610,11 @@
     },
     {
       "digest": "6f9e00383836275e46c0a9915767f9bb561be5fc30aae490174908a93e99a912",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "6fa39cc0a5c233f3d2d815507375e28d4bb573b7af551800a2a72e0bf78b6a5f",
       "names": [],
       "sources": []
     },
@@ -24875,6 +25029,13 @@
       "sources": []
     },
     {
+      "digest": "8d7e36388b5b99e3c7db2ab7f1f7ec05d8d66040728a0efa81aedac170df39ae",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:300"
+      ]
+    },
+    {
       "digest": "8e31bb958e9b015e6f8407eaade32217068159e816f3cc99c3ad76eb889732e0",
       "names": [],
       "sources": [
@@ -25236,7 +25397,7 @@
       "digest": "a81059ca06999da1e712414520c2c65e491d052fcf9640fae20aa38f0a5dc735",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:396",
+        "packages/core/session/src/types.ts:404",
         "packages/core/tools/src/types.ts:27"
       ]
     },
@@ -25352,7 +25513,7 @@
       "digest": "ad0c38a0adb82a94c925456df41586d9b5f9202fca18593eae2213d4445b4585",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:403"
+        "packages/core/session/src/types.ts:411"
       ]
     },
     {
@@ -25671,7 +25832,7 @@
       "digest": "bcf0caf62d964b2fcf5404bd5c909cfa9a21c3f3c96e6b7e36d9e33565223825",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:477"
+        "packages/core/session/src/types.ts:485"
       ]
     },
     {
@@ -25908,6 +26069,11 @@
       "sources": []
     },
     {
+      "digest": "d71b5263835c020778b82bc21bbe482348045fca4c76c64d10ace6d722f3a5cb",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "d85590a5675c6e2fd8164e5792a6cceac714605b8ac228adae5ee668facb1490",
       "names": [],
       "sources": []
@@ -26098,14 +26264,14 @@
       "digest": "e481c46af3813e0010558e93f578b2986acd658404cec2d1679e3ac2a6c48654",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:310"
+        "packages/core/session/src/types.ts:318"
       ]
     },
     {
       "digest": "e4c18e294232c3ba6c9f1999f168263cc55956147cfe4121720899be8e52edd1",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:374"
+        "packages/core/session/src/types.ts:382"
       ]
     },
     {
@@ -26233,8 +26399,8 @@
       "digest": "ef11a3b7fa2033ae4279545ff8a8a2ee4e301b9b73e5b91654c48e6d08283545",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:312",
-        "packages/core/session/src/types.ts:314"
+        "packages/core/session/src/types.ts:320",
+        "packages/core/session/src/types.ts:322"
       ]
     },
     {
@@ -26328,7 +26494,7 @@
       "digest": "f4ed4717b4c259e933b550a8dcd90dc93628cda8a3c7affcaa53b9c13c1d53eb",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:324"
+        "packages/core/session/src/types.ts:332"
       ]
     },
     {
@@ -26403,7 +26569,7 @@
       "digest": "f90eb4ab2d3897bc20c521a038e3119d581f791ec974b1a0004f63a8ab9e232d",
       "names": [],
       "sources": [
-        "packages/core/session/src/types.ts:301",
+        "packages/core/session/src/types.ts:309",
         "packages/deliverables/workspace-changes/src/types.ts:106"
       ]
     },
@@ -26488,6 +26654,11 @@
     },
     {
       "digest": "fd0d91a1f9dd2efb8959bdf5e07f8f0a98b1cdfa38ce8d4732ebde0b44c3abd4",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "fd4f8f0279d801154e24a6f16831891622c41735ca2c61ad21c1053946503079",
       "names": [],
       "sources": []
     },

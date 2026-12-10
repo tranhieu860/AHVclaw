@@ -291,6 +291,14 @@ export interface SessionEventMap {
   'team/mode': { enabled: boolean }
   /** Directory selected by the Host in dsh 0.2.3. */
   'workspace-root/change': { cwd: string }
+  /**
+   * Parent receipt for one child admission or a terminal recovery failure,
+   * recorded by dsh 0.2.3 after this bridge was cut. Retained so a rollback
+   * host can reopen the log; the bridge does not dispatch the work.
+   */
+  'subagent/request-work':
+    | { childId: string; messageId: string; kind: 'admitted' }
+    | { childId: string; messageId?: string; kind: 'interrupted' | 'TOOL_OUTCOME_UNKNOWN' }
 
   /**
    * Opens turn `turn` before the loop claims queued input or runs pre-step.
