@@ -18,7 +18,7 @@ export class LlmError extends Error {
     super(message, options)
     this.name = 'LlmError'
     this.code = code
-    this.failure = { message, code }
+    this.failure = { message, code, status: options?.status, providerRetryAfterMs: options?.providerRetryAfterMs }
   }
 }
 

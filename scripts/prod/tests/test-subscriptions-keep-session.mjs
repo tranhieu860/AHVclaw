@@ -179,26 +179,50 @@ const adapters = new Map()
 // how the test sees the plugin's auth-changed hook run.
 let authChanges = 0
 const handle = () => Object.assign(() => {}, { replace: () => { authChanges++ }, dispose: () => {} })
+const disposers = []
+const services = new Map([
+  ['connection', { fetch: { register(route) {
+    routes.set(route.path, route)
+    return () => routes.delete(route.path)
+  } } }],
+])
 const ctx = {
-  effect: (fn, label) => {
+  effect(fn, label) {
     // This host drives discovery explicitly; it does not schedule daemon work.
-    if (label === 'dsh-plugin-subscriptions: hourly model catalog refresh') return
-    fn()
+    if (label === 'dsh-plugin-subscriptions: hourly model catalog refresh') return () => {}
+    const cleanup = fn()
+    if (cleanup === undefined) return () => {}
+    assert.equal(typeof cleanup, 'function', `expected a synchronous disposer for ${label}`)
+    let disposed = false
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      cleanup()
+    }
+    disposers.push(dispose)
+    return dispose
   },
-  get: () => undefined,
+  get: name => services.get(name),
+  provide(name, value) {
+    return ctx.effect(() => {
+      assert.ok(!services.has(name), `service ${name} is already provided`)
+      services.set(name, value)
+      return () => services.delete(name)
+    }, `provide ${name}`)
+  },
   logger: { warn: () => {}, info: () => {}, debug: () => {}, error: () => {} },
   llm: {
     registerAdapter: (ids, route) => { for (const id of ids) adapters.set(id, route); return handle() },
     listProviders: async () => [], listModels: async () => [], resolveModelInfo: async () => undefined,
   },
   inject(deps, cb) {
-    if (!deps.includes('connection')) return
-    cb({
-      effect: (fn) => { fn(); },
-      get: () => ({ fetch: { register: (route) => { routes.set(route.path, route); return () => {} } } }),
-    })
+    if (deps.every(name => services.has(name))) cb(ctx)
   },
 }
+services.set('llm', ctx.llm)
+process.prependOnceListener('exit', () => {
+  for (const dispose of disposers.reverse()) dispose()
+})
 
 const plugin = await import(pathToFileURL(join(dir, 'lib/index.js')).href)
 // The pool's usage cache would answer repeat usage calls without asking the
@@ -621,6 +645,18 @@ for (const provider of PROVIDERS) {
     for (const other of PROVIDERS) assert.ok(stored()[other]?.accounts?.[KEY[other]], `${other} account lost along the way`)
   })
 }
+
+await check('Antigravity catalog service reports incomplete discovery and keeps the dead session', async () => {
+  seed()
+  put('antigravity', session('antigravity', 40))
+  const before = stored().antigravity
+  const calls = tokenCalls.antigravity
+  const catalog = ctx.get('subscriptionsAntigravityCatalog')
+  assert.equal(typeof catalog, 'function', 'the plugin did not provide the Antigravity catalog service')
+  assert.deepEqual(await catalog(), { models: [], complete: false })
+  assert.equal(tokenCalls.antigravity, calls + 1, 'the catalog service must try the dead refresh token once')
+  assert.deepEqual(stored().antigravity, before, 'catalog discovery changed the stored Antigravity session')
+})
 
 // The error a model request fails with is what the pool and the agent loop act on.
 for (const provider of PROVIDERS) {

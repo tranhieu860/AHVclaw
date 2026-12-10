@@ -31,6 +31,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { SessionGenerationConflictError } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import type {} from 'dsh-plugin-subscriptions'
 
 /** Stable Cordis plugin name. */
 export const name = 'bot-runner'
@@ -104,6 +105,14 @@ function emit(io: BotIo, event: BotEvent): void {
   io.stdout.write(JSON.stringify(event) + '\n')
 }
 
+class AntigravitySelectionError extends Error {
+  constructor(model: string, readonly complete: boolean) {
+    super(complete
+      ? `Antigravity model "${model}" is unavailable. See ahv models list and choose a model with --model.`
+      : `Antigravity model catalog is incomplete for "${model}". Try again.`)
+  }
+}
+
 /**
  * Map a raw error to a bot taxonomy code. The order matters — check for
  * credential/network failures BEFORE generic 5xx, since router-side errors
@@ -115,6 +124,9 @@ function classifyError(error: unknown): { code: BotErrorCode; terminal: boolean;
       code: 'internal_error', terminal: true, retryAfterSec: 0,
       message: 'Các thế hệ log phiên có thể chứa lịch sử khác nhau. Giữ nguyên các tệp, sao lưu và soát lịch sử trước khi nối phiên.',
     }
+  }
+  if (error instanceof AntigravitySelectionError) {
+    return { code: 'model_unavailable', terminal: error.complete, retryAfterSec: error.complete ? 0 : 15, message: error.message }
   }
   const raw = error instanceof Error ? error.message : String(error)
   const lower = raw.toLowerCase()
@@ -238,7 +250,8 @@ export function replaceRetiredModel(requested: string): string {
  * intermittently, so a provider that is mounted but cannot list right now, or a
  * registry that is missing entirely, leaves the request permitted; only a
  * registry that answered in full and did not contain the request is treated as
- * a genuine mistake.
+ * a genuine mistake. Antigravity uses its per-account catalog status to report
+ * an unknown selection as retryable before opening a session.
  *
  * @param ctx - plugin context carrying the llm registry.
  * @param requested - the `--model` value.
@@ -262,6 +275,7 @@ export async function resolveModelSelection(
 
   const providers = llm.listProviders()
   const known = providers.map(provider => provider.id)
+  const inspectAntigravity = ctx.get('subscriptionsAntigravityCatalog')
 
   if (slash > 0) {
     const provider = requested.slice(0, slash)
@@ -270,6 +284,11 @@ export async function resolveModelSelection(
       throw new Error(
         `Unknown provider "${provider}". Available: ${known.join(', ') || '(none)'}`,
       )
+    }
+    if (provider === 'antigravity' && inspectAntigravity !== undefined) {
+      const catalog = await inspectAntigravity().catch(() => { throw new AntigravitySelectionError(model, false) })
+      if (!catalog.models.some(row => row.id === model)) throw new AntigravitySelectionError(model, catalog.complete)
+      return { provider, model }
     }
     let models: readonly unknown[]
     try {
@@ -288,7 +307,15 @@ export async function resolveModelSelection(
   }
 
   let everyProviderAnswered = true
+  let antigravityIncomplete = false
   for (const provider of providers) {
+    if (provider.id === 'antigravity' && inspectAntigravity !== undefined) {
+      const catalog = await inspectAntigravity().catch(() => undefined)
+      if (catalog?.models.some(row => row.id === requested)) return { provider: provider.id, model: requested }
+      antigravityIncomplete = catalog?.complete !== true
+      everyProviderAnswered &&= !antigravityIncomplete
+      continue
+    }
     let models: readonly unknown[] = []
     try {
       models = await llm.listModels(provider.id)
@@ -304,6 +331,7 @@ export async function resolveModelSelection(
       }
     }
   }
+  if (antigravityIncomplete && fallback.provider === 'antigravity') throw new AntigravitySelectionError(requested, false)
   if (everyProviderAnswered && providers.length > 0) {
     throw new Error(
       `Unknown model "${requested}". Available providers: ${known.join(', ')}`,
@@ -329,7 +357,9 @@ async function run(ctx: Context, config: Config, io: BotIo): Promise<void> {
   // `--model` overrides the default for this turn. A bare id is resolved
   // against the mounted providers so the caller does not have to know which
   // provider owns it; `provider/model` pins both without a lookup.
-  const requested = config.model != null && config.model !== '' ? replaceRetiredModel(config.model) : undefined
+  const requested = config.model != null && config.model !== ''
+    ? replaceRetiredModel(config.model)
+    : selection.provider === 'antigravity' ? `antigravity/${selection.model}` : undefined
   const chosen = requested === undefined
     ? { provider: selection.provider, model: selection.model }
     : await resolveModelSelection(ctx, requested, selection)

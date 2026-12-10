@@ -74,6 +74,8 @@ Model của subscription auto-mount vào harness sau login, `ahv models list --j
 
 `ahv login usage --json [--max-age SEC]` xem hạn mức mọi tài khoản và giữ hành vi làm mới token sắp hết hạn. `ahv login quota --json --kind K [--account KEY] [--max-age SEC]` chỉ hỏi tài khoản của `claude`, `codex`, `grok` hoặc `antigravity` được chọn, không làm mới token; token hết hạn trả hàng lỗi. Các trường mức provider của `quota` lấy từ hàng mặc định nếu được chọn, nếu không từ hàng đầu tiên được chọn. Hai lệnh dùng chung cache và thời gian giữ sau HTTP 429; `quota --max-age 0` hỏi lại nếu tài khoản không đang bị giữ. Kind hoặc account không tồn tại trả JSON lỗi, mã thoát khác 0 và không gửi request.
 
+`ahv models list --json` lọc catalog Antigravity theo vai trò và metadata của model chat trả văn bản, rồi giữ nguyên ID dùng khi gọi. Sau nâng cấp, cache thiếu dấu phạm vi cần một lượt làm mới thành công. Khi catalog tạm thời không truy cập được, cả đường live và dự phòng chỉ dùng snapshot đã kiểm của từng account, project và route đang hoạt động. Nếu catalog xác nhận mặc định Antigravity đã bị loại, chọn một ID trong danh sách và truyền `--model antigravity/<ID>`. Khi vẫn thiếu catalog của một tài khoản và chưa có kết quả khớp, `show` và `run` báo có thể thử lại. Phản hồi 400/404 xác định đúng model có thể tạm ẩn model trong tài khoản, project và route bị ảnh hưởng. Model xuất hiện lại khi hết thời gian chờ và catalog làm mới vẫn liệt kê model đó. Nếu timestamp của lần từ chối bị hỏng, cần catalog mới liệt kê đúng ID trong cùng account, project và route.
+
 ## 🤖 Cho bot / automation
 
 Pin git tag → JSONL contract stable, bot integrate như engine thứ 4 ngang Claude Code / Codex / Grok:
