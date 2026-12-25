@@ -87,6 +87,25 @@ class ReleaseRetentionTests(unittest.TestCase):
         for tag in ['v0.2.2', 'v0.2.3', 'v0.2.8']:
             self.assertFalse((self.channel / f'{tag}.json').exists(), tag)
 
+    def test_the_tag_waiting_for_canary_is_kept_even_incomplete(self):
+        # v0.2.11 is what a release that failed after packaging leaves behind: newest, but not the waiting tag.
+        self.pointers['canary'] = 'v0.2.8'
+        self.pointers['canary_next'] = 'v0.2.10'
+        self.channels()
+        for tag in ['v0.2.2', 'v0.2.8', 'v0.2.9', 'v0.2.10', 'v0.2.11']:
+            self.release(tag)
+        (self.channel / 'ahv-cli-v0.2.10-linux-arm64.tar.zst').unlink()
+        result = self.mirror()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.channel / 'v0.2.10.json').exists())
+        self.assertTrue((self.channel / 'ahv-cli-v0.2.10-linux-x64.tar.zst').exists())
+        self.assertFalse((self.channel / 'v0.2.9.json').exists())
+        # A malformed value protects nothing and does not stop cleanup.
+        self.pointers['canary_next'] = '../v0.2.10'
+        self.channels()
+        self.assertEqual(self.mirror().returncode, 0)
+        self.assertFalse((self.channel / 'v0.2.10.json').exists())
+
     def test_only_exact_owned_files_are_removed(self):
         for tag in ['v0.2.1', 'v0.2.2', 'v0.2.3', 'v0.2.8', 'v0.2.9', 'v0.2.10']:
             self.release(tag)
@@ -498,7 +517,7 @@ class ReleaseRetentionTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 0, err)
                 self.assertTrue((self.channel / 'v0.2.56.json').exists())
 
-    def test_release_prunes_after_the_new_canary_is_committed(self):
+    def test_release_leaves_canary_until_the_archives_exist_then_prunes(self):
         # Execute the real release orchestrator in a fixture tree. All build,
         # smoke and git operations are replaced; no tag or remote is touched.
         fork = self.root / 'fork'
@@ -569,11 +588,13 @@ printf bytes > "$2/ahv-cli-$1-linux-x64.tar.zst"
         self.assertFalse(published_while_locked)
         self.assertEqual(process.returncode, 0, out + err)
         self.assertEqual((self.root / 'pushed').read_text(), 'pushed')
-        self.assertEqual(json.loads((self.channel / 'channels.json').read_text())['canary'], 'v0.2.101')
-        for tag in ['v0.2.98', 'v0.2.99', 'v0.2.100']:
+        # CI has not built v0.2.101 yet: canary hosts keep v0.2.100 until mirror-prebuilt.sh has every archive.
+        channels = json.loads((self.channel / 'channels.json').read_text())
+        self.assertEqual((channels['canary'], channels.get('canary_next')), ('v0.2.100', 'v0.2.101'))
+        for tag in ['v0.2.98', 'v0.2.99']:
             self.assertFalse((self.channel / f'{tag}.json').exists(), tag)
         self.assertFalse((self.channel / 'v0.2.91.json').exists())
-        for tag in ['v0.2.90', 'v0.2.101']:
+        for tag in ['v0.2.90', 'v0.2.100', 'v0.2.101']:
             self.assertTrue((self.channel / f'{tag}.json').exists(), tag)
 
 

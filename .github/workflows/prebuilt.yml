@@ -45,12 +45,39 @@ jobs:
       - name: Toolchain (git, zstd, Node from nodejs.org)
         run: |
           set -euo pipefail
-          dnf install -y -q git zstd xz >/dev/null
+          # Everything here is a download, and one bad answer used to lose the tag's
+          # x64 archive (v0.2.130, 24/12). Try four times, and name the download in
+          # an annotation: unlike the log, that is readable without a login.
+          # (curl here is 7.61: it has no --retry-all-errors.)
+          again() {
+            what="$1"; shift
+            for n in 1 2 3 4; do
+              if "$@"; then return 0; fi
+              echo "::warning title=Toolchain::$what: try $n of 4 failed"
+              [ "$n" = 4 ] || sleep $((n * 15))
+            done
+            echo "::error title=Toolchain::$what failed 4 times"
+            return 1
+          }
+          # The image enables EPEL, and dnf stops when any enabled repo is down: that was
+          # v0.2.130. All three packages come from AlmaLinux itself, so leave EPEL out.
+          # && chains: set -e is off inside a function called from `if`.
+          packages() {
+            timeout -k 30 300 dnf install -y -q --refresh --disablerepo='epel*' git zstd xz >/dev/null &&
+            git --version && zstd --version && xz --version
+          }
+          node_archive() {
+            rm -f "$node_file" SHASUMS256.txt &&
+            curl -fsSL --connect-timeout 20 --max-time 300 -o "$node_file" "https://nodejs.org/dist/v$NODE_VERSION/$node_file" &&
+            curl -fsSL --connect-timeout 20 --max-time 60 -o SHASUMS256.txt "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" &&
+            grep " $node_file\$" SHASUMS256.txt | sha256sum -c -
+          }
+          again "dnf install git zstd xz" packages
           git config --global --add safe.directory '*'
           cd /tmp
-          curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
-          curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " node-v$NODE_VERSION-linux-x64.tar.xz\$" | sha256sum -c -
-          mkdir -p /opt/node && tar -xJf "node-v$NODE_VERSION-linux-x64.tar.xz" -C /opt/node --strip-components=1
+          node_file="node-v$NODE_VERSION-linux-x64.tar.xz"
+          again "Node $NODE_VERSION from nodejs.org" node_archive
+          mkdir -p /opt/node && tar -xJf "$node_file" -C /opt/node --strip-components=1
           echo /opt/node/bin >> "$GITHUB_PATH"
           # node-gyp (node-pty) wants a modern python3 first on PATH.
           echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"

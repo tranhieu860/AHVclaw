@@ -173,4 +173,44 @@ gh_asset v1.0.1 linux-arm64 2.39 "arm-bytes"
 run_mirror
 check "nothing fetched for v1.0.1" '[ ! -f "$T/gh/fetched.log" ]'
 
+echo "== a new tag reaches canary only with every platform's archive (24/12: v0.2.130 had none)"
+canary() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["canary"], d.get("canary_next", "-"))' "$T/ch/channels.json"; }
+pending() { # canary next  — what release-cli.sh leaves: a manifest with no packages
+  setup
+  printf '{"version":"v1.0.1","packages":{}}\n' > "$T/ch/v1.0.1.json"
+  printf '{"stable":"v1.0.0","canary":"%s","canary_next":"%s","store_floor":"v0.9.0","khac":1}\n' "$1" "$2" > "$T/ch/channels.json"
+}
+pending v1.0.0 v1.0.1; run_mirror; rc=$?
+check "no archive: canary stays, tag keeps waiting, mirror exits 0" '[ "$rc" = 0 ] && [ "$(canary)" = "v1.0.0 v1.0.1" ]'
+check "the waiting tag's manifest survives cleanup" '[ -f "$T/ch/v1.0.1.json" ]'
+check "the log names what is missing" 'grep -q "v1.0.1 waits for canary.*linux-x64.*linux-arm64" "$T/out.log"'
+gh_asset v1.0.1 linux-arm64 2.39 "arm-bytes"; run_mirror
+check "arm64 alone is not enough" '[ "$(canary)" = "v1.0.0 v1.0.1" ] && [ "$(entry v1.0.1 linux-arm64 glibc)" = 2.39 ]'
+gh_asset v1.0.1 linux-x64 2.28 "x64-ci"; run_mirror
+check "both archives: the next run moves canary" '[ "$(canary)" = "v1.0.1 -" ]'
+check "other keys of channels.json are kept" '[ "$(python3 -c "import json;d=json.load(open(\"$T/ch/channels.json\"));print(d[\"stable\"],d[\"store_floor\"],d[\"khac\"])")" = "v1.0.0 v0.9.0 1" ]'
+check "channels.json stays world-readable" '[ "$(stat -c %a "$T/ch/channels.json")" = 644 ]'
+pending v1.0.0 v1.0.1; gh_asset v1.0.1 linux-arm64 2.39 "arm-bytes"; gh_asset v1.0.1 linux-x64 2.28 "x64-ci"
+printf 'tampered' > "$T/gh/v1.0.1/ahv-cli-v1.0.1-linux-x64.tar.zst"; run_mirror
+check "a tampered x64 archive does not count" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+pending v1.0.0 v1.0.1
+printf '{"version":"v1.0.1","packages":{"linux-x64":{"file":"a.tar.zst","size":3},"linux-arm64":{"file":"b.tar.zst","size":3}}}\n' > "$T/ch/v1.0.1.json"
+printf 'abc' > "$T/ch/a.tar.zst"; run_mirror
+check "a named archive missing on disk does not count" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+both() { printf '{"version":"%s","packages":{"linux-x64":{"file":"a.tar.zst","size":3},"linux-arm64":{"file":"b.tar.zst","size":3}}}\n' "$1" > "$T/ch/v1.0.1.json"; printf 'abc' > "$T/ch/b.tar.zst"; }
+pending v1.0.0 v1.0.1; both v1.0.1; printf 'ab' > "$T/ch/a.tar.zst"; run_mirror
+check "a named archive of the wrong size does not count" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+pending v1.0.0 v1.0.1; both v1.0.1; printf 'abc' > "$T/real"; ln -s "$T/real" "$T/ch/a.tar.zst"; run_mirror
+check "a symlink is not an archive (cleanup would refuse it as canary)" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+pending v1.0.0 v1.0.1; both v1.0.0; printf 'abc' > "$T/ch/a.tar.zst"; run_mirror
+check "a manifest of another version does not count" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+pending v1.0.0 v1.0.1; both v1.0.1; printf 'abc' > "$T/ch/a.tar.zst"; run_mirror
+check "the same files, all right, do count" '[ "$(canary)" = "v1.0.1 -" ]'
+pending v1.0.2 v1.0.1; printf '{"version":"v1.0.2","packages":{}}\n' > "$T/ch/v1.0.2.json"
+gh_asset v1.0.1 linux-arm64 2.39 "arm-bytes"; gh_asset v1.0.1 linux-x64 2.28 "x64-ci"; run_mirror
+check "canary never moves back to an older waiting tag" '[ "$(canary)" = "v1.0.2 -" ]'
+pending v1.0.0 v1.0.1; sed -i 's/v0.9.0/v1.0.2/' "$T/ch/channels.json"
+gh_asset v1.0.1 linux-arm64 2.39 "arm-bytes"; gh_asset v1.0.1 linux-x64 2.28 "x64-ci"; run_mirror
+check "a waiting tag under the store-safe floor is refused" '[ "$(canary)" = "v1.0.0 v1.0.1" ]'
+
 echo; echo "  $pass passed, $fail failed"; [ "$fail" -eq 0 ]

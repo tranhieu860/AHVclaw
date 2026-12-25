@@ -12,7 +12,8 @@ TIMER = 'test_timer_keeps_newest_numeric_version_plus_stable_and_canary'
 SAFETY = 'test_only_exact_owned_files_are_removed'
 CHANGED = 'test_changed_pointer_or_replaced_artifact_stops_a_stale_plan'
 LOCK = 'test_cleanup_mirror_and_promote_wait_for_the_channel_writer'
-RELEASE = 'test_release_prunes_after_the_new_canary_is_committed'
+RELEASE = 'test_release_leaves_canary_until_the_archives_exist_then_prunes'
+WAITING = 'test_the_tag_waiting_for_canary_is_kept_even_incomplete'
 PROMOTE = 'test_promote_releases_the_old_stable_after_pointer_moves'
 TARGET = 'test_invalid_pointer_targets_refuse_all_deletion'
 PROMOTE_WARNING = 'test_promote_warns_when_cleanup_fails_after_stable_moves'
@@ -62,6 +63,9 @@ MUTANTS = [
     ('fallback-picks-by-text', 'prune-releases.py', 'sorted(candidates, key=version_key, reverse=True)', 'sorted(candidates, key=lambda tag: tag, reverse=True)', 'test_fallback_compares_version_numbers_not_text'),
     ('fallback-includes-stable', 'prune-releases.py', 'version_key(tag) < stable_key', 'version_key(tag) <= stable_key', FALLBACK),
     ('keep-every-version-below-stable', 'prune-releases.py', FALLBACK_KEEP, '        keep.add(tag)', FALLBACK),
+    ('forget-waiting-tag', 'prune-releases.py', '    keep |= waiting\n', '', WAITING),
+    ('validate-waiting-tag', 'prune-releases.py', '    for tag in keep:', '    for tag in keep | waiting:', WAITING),
+    ('release-moves-canary-itself', 'release-cli.sh', 'channels["canary_next"] = tag', 'channels["canary"] = channels["canary_next"] = tag', RELEASE),
     ('skip-prune-lock', 'prune-releases.py', 'fcntl.flock(descriptor, fcntl.LOCK_EX)', 'pass', LOCK),
     ('skip-mirror-lock', 'mirror-prebuilt.sh', SHELL_LOCK, ':', LOCK),
     ('skip-promote-lock', 'promote.sh', SHELL_LOCK, ':', LOCK),

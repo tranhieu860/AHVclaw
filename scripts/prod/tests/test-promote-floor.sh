@@ -59,15 +59,26 @@ setup "$d" '{"stable": "v0.2.56"}'
 printf '{"version": "v0.2.4５", "packages": {}}\n' > "$d/v0.2.4５.json"
 expect "a non-ASCII tag is refused" 1 "$d" "v0.2.4５" v0.2.56
 
-# release-cli.sh writes canary with the same rule: run its channels.json step as is.
+# release-cli.sh writes canary_next with the same rule: run its channels.json step as is.
 step="$tmp/canary-step.py"
 sed -n '/^python3 - "$RELEASE_DIR\/channels.json" "$next" <<.PY./,/^PY$/p' "$HERE/../release-cli.sh" | sed '1d;$d' > "$step"
-canary() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("canary"))' "$1"; }
-printf '{"stable": "v0.2.56", "canary": "v0.2.56", "store_floor": "v0.2.57"}\n' > "$tmp/c.json"
-if [ -s "$step" ] && ! python3 "$step" "$tmp/c.json" v0.2.56 >/dev/null 2>&1 && [ "$(canary "$tmp/c.json")" = v0.2.56 ] \
-  && python3 "$step" "$tmp/c.json" v0.2.58 >/dev/null 2>&1 && [ "$(canary "$tmp/c.json")" = v0.2.58 ] \
-  && grep -q '"store_floor": "v0.2.57"' "$tmp/c.json"; then
-  printf '  PASS  release-cli.sh refuses a canary under the floor and keeps store_floor\n'
-else printf '  FAIL  release-cli.sh canary step (%s lines)\n' "$(wc -l < "$step")"; fails=$((fails + 1)); fi
+release_step() { # name, want-rc(0|1), channels-json ("" = no file), tag, want "stable canary canary_next store_floor" ("same" = file untouched)
+  local rc got want="$5" file
+  file="$(mktemp -d "$tmp/step.XXXXXX")/c.json"; [ -z "$3" ] || printf '%s\n' "$3" > "$file"
+  python3 "$step" "$file" "$4" > "$tmp/step.log" 2>&1; rc=$?; [ "$rc" = 0 ] || rc=1
+  if [ "$want" = same ]; then got="$(cat "$file")"; want="$3"
+  else got="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(*(d.get(k) for k in ("stable","canary","canary_next","store_floor")))' "$file" 2>&1)"; fi
+  if [ -s "$step" ] && [ "$rc" = "$2" ] && [ "$got" = "$want" ]; then printf '  PASS  %s\n' "$1"
+  else printf '  FAIL  %s (rc=%s) %s\n' "$1" "$rc" "$got"; fails=$((fails + 1)); fi
+}
+release_step "release-cli.sh refuses a canary under the floor" 1 '{"stable": "v0.2.56", "canary": "v0.2.56", "store_floor": "v0.2.57"}' v0.2.56 same
+release_step "a release only waits for canary, and keeps store_floor" 0 '{"stable": "v0.2.56", "canary": "v0.2.57", "store_floor": "v0.2.56"}' v0.2.58 "v0.2.56 v0.2.57 v0.2.58 v0.2.56"
+release_step "a second release replaces the waiting tag" 0 '{"stable": "v0.2.56", "canary": "v0.2.57", "canary_next": "v0.2.58"}' v0.2.59 "v0.2.56 v0.2.57 v0.2.59 None"
+if grep -q 'WARNING: v0.2.58 never reached canary' "$tmp/step.log"; then printf '  PASS  and says which tag never got there\n'; else printf '  FAIL  no warning about the replaced tag\n'; fails=$((fails + 1)); fi
+release_step "unreadable channels.json stops the release" 1 '{"stable": "v0.2.56",' v0.2.58 same
+release_step "channels.json that is not an object stops the release" 1 '[]' v0.2.58 same
+release_step "a brand-new channel starts on the released tag" 0 '' v0.2.58 "v0.2.58 v0.2.58 v0.2.58 None"
+release_step "a lost canary pointer falls back to stable, not to a tag without archives" 0 '{"stable": "v0.2.56"}' v0.2.58 "v0.2.56 v0.2.56 v0.2.58 None"
+release_step "a malformed canary pointer is repaired the same way" 0 '{"stable": "v0.2.56", "canary": null}' v0.2.58 "v0.2.56 v0.2.56 v0.2.58 None"
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

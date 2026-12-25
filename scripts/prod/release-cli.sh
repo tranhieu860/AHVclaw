@@ -189,23 +189,35 @@ AHV_PREBUILT_REQUIRE_GLIBC="${AHV_FLEET_GLIBC_FLOOR:-2.28}" \
 # channels.json, and one EPERM here used to abort a release that had already
 # built and packaged.
 find "$RELEASE_DIR" -maxdepth 1 -type f -user "$(id -un)" -exec chmod 644 {} +
-# A new tag goes to the canary channel; stable moves only through promote.sh
-# (by hand today, after a canary soak once the rollout controller exists).
+# A new tag only WAITS for the canary channel here ("canary_next"): its archives
+# come from the CI run the push below starts. mirror-prebuilt.sh moves canary
+# once the tag's manifest has every platform; on 24/12 the CI failed and canary
+# pointed at v0.2.130 with no archive at all, so every canary host deferred.
+# Stable moves only through promote.sh.
 python3 - "$RELEASE_DIR/channels.json" "$next" <<'PY' || { rollback; fail "channels.json update failed"; }
 import json, os, re, sys
 path, tag = sys.argv[1:]
 try:
     channels = json.load(open(path, encoding="utf-8"))
-except Exception:
+except FileNotFoundError:
     channels = {}
-channels = channels if isinstance(channels, dict) else {}
+# An unreadable file stops the release: starting over from {} would point stable at this tag.
+if not isinstance(channels, dict):
+    sys.exit("channels.json is not an object")
 # Never point canary under the store-safe floor the CMS publishes ("store_floor"; promote.sh).
 key = lambda t: tuple(int(p) for p in t[1:].split(".")) if isinstance(t, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t) else None
 floor = channels.get("store_floor") if key(channels.get("store_floor")) else "v0.2.56"
 if key(tag) is None or key(tag) < key(floor):
     sys.exit(f"refusing canary {tag}: under the store-safe floor {floor}")
-channels["canary"] = tag
+waiting = channels.get("canary_next")
+if waiting not in (None, tag):
+    print(f"WARNING: {waiting} never reached canary (look at its prebuilt CI run); {tag} takes its place")
+channels["canary_next"] = tag
+# A brand-new channel has no host on it yet, and prune-releases.py needs both pointers.
+# A channel that only lost its canary pointer gets stable's tag, whose archives exist.
 channels.setdefault("stable", tag)
+if key(channels.get("canary")) is None:
+    channels["canary"] = channels["stable"]
 tmp = path + ".tmp"
 json.dump(channels, open(tmp, "w", encoding="utf-8"), indent=2)
 open(tmp, "a").write("\n")

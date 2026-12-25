@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Keep the newest AHV CLI version, the versions the stable and canary channels point to,
-and one fallback: the highest complete version strictly below stable and not below
-store_floor. The CMS rolls stable back to the tag it pointed to just before, so that
-tag's manifest and archives must still be here. An incomplete candidate is skipped.
+the version waiting for canary ("canary_next"), and one fallback: the highest complete
+version strictly below stable and not below store_floor. The CMS rolls stable back to
+the tag it pointed to just before, so that tag's manifest and archives must still be
+here. An incomplete candidate is skipped.
 
 A malformed store_floor stops cleanup, but the floor is only a threshold: its files
 are not kept or required, and an absent floor version is not an error.
@@ -83,6 +84,9 @@ def prune_locked(directory):
         # but its files are neither kept nor required.
         if key != 'store_floor':
             keep.add(value)
+    # The tag waiting for canary may have only some archives, so it is kept, not validated.
+    waiting = channels.get('canary_next')
+    waiting = {waiting} if isinstance(waiting, str) and re.fullmatch(TAG, waiting) else set()
     for tag in keep:
         try:
             validate_pointer(directory, tag)
@@ -94,6 +98,7 @@ def prune_locked(directory):
             match = MANIFEST.fullmatch(entry.name) or ARCHIVE.fullmatch(entry.name)
             if match is not None and entry.is_file(follow_symlinks=False):
                 artifacts.append((entry.name, match[1], entry.stat(follow_symlinks=False)))
+    keep |= waiting
     versions = {tag for _, tag, _ in artifacts}
     keep.update(sorted(versions, key=version_key, reverse=True)[:1])
     stable_key = version_key(channels['stable'])

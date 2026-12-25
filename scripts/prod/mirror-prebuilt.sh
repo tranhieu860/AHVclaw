@@ -9,6 +9,8 @@
 # 3.6 GB). The CI archive keeps a name of its own so a host already
 # downloading the reference archive is not cut off mid-file.
 # Idempotent; run from a timer. Only tags named in channels.json are considered.
+# A tag waiting in "canary_next" (release-cli.sh) becomes canary here, once its
+# manifest names an archive for every platform in AHV_CHANNEL_PLATFORMS.
 #
 # Usage: scripts/prod/mirror-prebuilt.sh [channel-dir]
 set -euo pipefail
@@ -21,8 +23,9 @@ flock -x "$AHV_CHANNEL_LOCK_FD"
 export AHV_CHANNEL_LOCK_FD
 repo="${AHV_GITHUB_REPO:-tranhieu860/AHVclaw}"
 platforms="${AHV_MIRROR_PLATFORMS:-linux-arm64 linux-x64}"
+required="${AHV_CHANNEL_PLATFORMS:-linux-x64 linux-arm64}"
 # Only the channels: channels.json also carries "store_floor" (the CMS's store-safe floor), which is not a tag to mirror.
-tags="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(" ".join(sorted(set(d.get(k) for k in ("stable","canary") if isinstance(d.get(k),str)))))' "$dir/channels.json" 2>/dev/null || true)"
+tags="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(" ".join(sorted(set(d.get(k) for k in ("stable","canary","canary_next") if isinstance(d.get(k),str)))))' "$dir/channels.json" 2>/dev/null || true)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -104,6 +107,56 @@ for tag in $tags; do
     merge "$tag" "$platform" "$file"
   done
 done
+
+advance() { # canary_next → canary when every required platform has its archive
+  python3 - "$dir" "$required" <<'PY'
+import json, os, re, stat, sys
+d, required = sys.argv[1], sys.argv[2].split()
+path = os.path.join(d, "channels.json")
+try:
+    channels = json.load(open(path, encoding="utf-8"))
+    tag = channels.get("canary_next")
+except (OSError, ValueError, AttributeError) as error:
+    sys.exit(f"mirror: channels.json unreadable: {error}")
+if tag is None:
+    sys.exit(0)
+key = lambda t: tuple(int(p) for p in t[1:].split(".")) if isinstance(t, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t) else None
+if key(tag) is None:
+    sys.exit(f"canary_next is not a tag: {tag!r}")
+floor = channels.get("store_floor") if key(channels.get("store_floor")) else "v0.2.56"
+if key(channels.get("canary")) and key(channels["canary"]) >= key(tag):
+    print(f"mirror: {tag} no longer waits, canary is already {channels['canary']}")
+elif key(tag) < key(floor):
+    sys.exit(f"refusing canary {tag}: under the store-safe floor {floor}")
+else:
+    try:
+        manifest = json.load(open(os.path.join(d, tag + ".json"), encoding="utf-8"))
+        packages = manifest["packages"] if manifest.get("version") == tag else {}
+    except (OSError, ValueError, KeyError):
+        packages = {}
+    def present(platform):
+        try:
+            entry = packages[platform]
+            info = os.lstat(os.path.join(d, os.path.basename(entry["file"])))
+            return stat.S_ISREG(info.st_mode) and info.st_size == entry["size"]
+        except (OSError, KeyError, TypeError):
+            return False
+    missing = [p for p in required if not present(p)]
+    if missing or not required:
+        print(f"mirror: {tag} waits for canary, no archive yet for: {' '.join(missing)}")
+        sys.exit(0)
+    channels["canary"] = tag
+    print(f"mirror: canary -> {tag}")
+del channels["canary_next"]
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as stream:
+    json.dump(channels, stream, indent=2)
+    stream.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
+advance || echo "mirror: canary_next not applied" >&2
 
 # The timer also bounds old downloads when no new asset was mirrored.
 python3 "$(dirname "$0")/prune-releases.py" "$dir"
